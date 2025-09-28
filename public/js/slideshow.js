@@ -22,9 +22,11 @@
             progressStartTime: 0,
             isLoading: false,
             touchStartX: 0,
-            touchStartY: 0
+            touchStartY: 0,
+            preloadWindow: 3 // Number of images to preload around current position
         },
-        elements: {}
+        elements: {},
+        imageElements: [] // Store references to created img elements
     };
 
     function getAlbumToken() {
@@ -77,8 +79,8 @@
             errorMessage: document.getElementById('error-message'),
             retryButton: document.getElementById('retry-button'),
             slideshowContainer: document.getElementById('slideshow-container'),
-            currentImage: document.getElementById('current-image'),
-            nextImage: document.getElementById('next-image'),
+            imageViewport: document.getElementById('image-viewport'),
+            imageSlider: document.getElementById('image-slider'),
             controls: document.getElementById('controls'),
             prevButton: document.getElementById('prev-button'),
             playPauseButton: document.getElementById('play-pause-button'),
@@ -230,9 +232,16 @@
 
         makeRequest(url, function(error, data) {
             if (!error && data && data.images) {
+                var previousLength = SlideshowApp.state.images.length;
+
                 // Append new images to existing array
                 SlideshowApp.state.images = SlideshowApp.state.images.concat(data.images);
                 updateAlbumInfo(data.metadata);
+
+                // If slideshow is already running, add new image elements
+                if (SlideshowApp.imageElements.length > 0) {
+                    addNewImageElements(previousLength);
+                }
 
                 // Continue loading if there are more images
                 if (data.metadata && data.metadata.totalImages > SlideshowApp.state.images.length) {
@@ -242,6 +251,36 @@
                 }
             }
         });
+    }
+
+    function addNewImageElements(startIndex) {
+        // Add new img elements for newly loaded images
+        for (var i = startIndex; i < SlideshowApp.state.images.length; i++) {
+            var imgElement = document.createElement('img');
+            imgElement.className = 'slideshow-image loading';
+            imgElement.alt = SlideshowApp.state.images[i].caption || 'Photo ' + (i + 1);
+            imgElement.dataset.index = i;
+
+            // Add loading and error handlers
+            (function(index, img) {
+                img.onload = function() {
+                    img.classList.remove('loading');
+                    console.log('New image loaded:', index);
+                };
+                img.onerror = function() {
+                    img.classList.remove('loading');
+                    img.classList.add('error');
+                    console.error('Failed to load new image:', index);
+                };
+            })(i, imgElement);
+
+            SlideshowApp.elements.imageSlider.appendChild(imgElement);
+            SlideshowApp.imageElements.push(imgElement);
+        }
+
+        // Update photo counter
+        SlideshowApp.elements.photoCounter.textContent =
+            (SlideshowApp.state.currentIndex + 1) + ' / ' + SlideshowApp.state.images.length;
     }
 
     function updateLoadingMessage(message) {
@@ -264,52 +303,70 @@
         }
     }
 
-    function preloadImage(src, callback) {
-        var img = new Image();
-        img.onload = function() {
-            callback(null, img);
-        };
-        img.onerror = function() {
-            callback(new Error('Failed to load image'));
-        };
-        img.src = src;
+    function createImageElements() {
+        // Clear existing images
+        SlideshowApp.elements.imageSlider.innerHTML = '';
+        SlideshowApp.imageElements = [];
+
+        // Create img elements for all images
+        for (var i = 0; i < SlideshowApp.state.images.length; i++) {
+            var imgElement = document.createElement('img');
+            imgElement.className = 'slideshow-image loading';
+            imgElement.alt = SlideshowApp.state.images[i].caption || 'Photo ' + (i + 1);
+            imgElement.dataset.index = i;
+
+            // Add loading and error handlers
+            (function(index, img) {
+                img.onload = function() {
+                    img.classList.remove('loading');
+                    console.log('Image loaded:', index);
+                };
+                img.onerror = function() {
+                    img.classList.remove('loading');
+                    img.classList.add('error');
+                    console.error('Failed to load image:', index);
+                };
+            })(i, imgElement);
+
+            SlideshowApp.elements.imageSlider.appendChild(imgElement);
+            SlideshowApp.imageElements.push(imgElement);
+        }
+
+        // Load images within the preload window
+        loadImagesInWindow(0);
     }
 
-    function displayImage(index) {
+    function loadImagesInWindow(centerIndex) {
+        var windowStart = Math.max(0, centerIndex - SlideshowApp.state.preloadWindow);
+        var windowEnd = Math.min(SlideshowApp.state.images.length - 1, centerIndex + SlideshowApp.state.preloadWindow);
+
+        for (var i = windowStart; i <= windowEnd; i++) {
+            var imgElement = SlideshowApp.imageElements[i];
+            var imageData = SlideshowApp.state.images[i];
+
+            // Only set src if not already set to avoid re-downloading
+            if (imgElement && imageData && !imgElement.src) {
+                imgElement.src = imageData.url;
+            }
+        }
+    }
+
+    function slideToImage(index) {
         if (!SlideshowApp.state.images || SlideshowApp.state.images.length === 0) {
             return;
         }
 
-        var image = SlideshowApp.state.images[index];
-        if (!image) return;
+        // Ensure index is within bounds
+        index = Math.max(0, Math.min(index, SlideshowApp.state.images.length - 1));
 
-        var currentImg = SlideshowApp.elements.currentImage;
-        var nextImg = SlideshowApp.elements.nextImage;
+        // Update slider position
+        var translateX = -index * 100;
+        SlideshowApp.elements.imageSlider.style.transform = 'translateX(' + translateX + '%)';
 
-        preloadImage(image.url, function(error, loadedImg) {
-            if (error) {
-                console.error('Error loading image:', error);
-                return;
-            }
+        // Load images in the new window
+        loadImagesInWindow(index);
 
-            nextImg.src = image.url;
-            nextImg.alt = image.caption || 'Photo ' + (index + 1);
-
-            currentImg.classList.add('fade-out');
-            nextImg.classList.remove('hidden');
-            nextImg.classList.add('fade-in');
-
-            setTimeout(function() {
-                currentImg.src = nextImg.src;
-                currentImg.alt = nextImg.alt;
-                currentImg.classList.remove('fade-out');
-                currentImg.classList.add('fade-in');
-
-                nextImg.classList.add('hidden');
-                nextImg.classList.remove('fade-in');
-            }, 250);
-        });
-
+        // Update photo counter
         SlideshowApp.elements.photoCounter.textContent =
             (index + 1) + ' / ' + SlideshowApp.state.images.length;
     }
@@ -318,7 +375,7 @@
         if (SlideshowApp.state.images.length === 0) return;
 
         SlideshowApp.state.currentIndex = (SlideshowApp.state.currentIndex + 1) % SlideshowApp.state.images.length;
-        displayImage(SlideshowApp.state.currentIndex);
+        slideToImage(SlideshowApp.state.currentIndex);
         resetProgress();
     }
 
@@ -328,7 +385,7 @@
         SlideshowApp.state.currentIndex = SlideshowApp.state.currentIndex === 0
             ? SlideshowApp.state.images.length - 1
             : SlideshowApp.state.currentIndex - 1;
-        displayImage(SlideshowApp.state.currentIndex);
+        slideToImage(SlideshowApp.state.currentIndex);
         resetProgress();
     }
 
@@ -391,7 +448,13 @@
     function startSlideshow() {
         if (SlideshowApp.state.images.length === 0) return;
 
-        displayImage(0);
+        // Create all image elements
+        createImageElements();
+
+        // Start at first image
+        SlideshowApp.state.currentIndex = 0;
+        slideToImage(0);
+
         if (SlideshowApp.state.isPlaying) {
             startInterval();
         }
