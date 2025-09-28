@@ -1,7 +1,6 @@
 import { Router, Request, Response } from 'express';
 import path from 'path';
 import { validateAlbumToken, validateSlideshowParams } from '../middleware/validation';
-import { asyncHandler } from '../middleware/errorHandler';
 import icloudService from '../services/icloudService';
 import Logger from '../utils/logger';
 
@@ -14,7 +13,7 @@ router.get('/', (_req: Request, res: Response) => {
 router.get('/album/:token',
   validateAlbumToken,
   validateSlideshowParams,
-  asyncHandler(async (req: Request, res: Response): Promise<void> => {
+  (req: Request, res: Response): void => {
     const { token } = req.params;
 
     if (!token) {
@@ -22,35 +21,24 @@ router.get('/album/:token',
       return;
     }
 
-    try {
-      await icloudService.getAlbumData(token);
+    Logger.info('Serving slideshow interface immediately', {
+      token: token.substring(0, 3) + '...',
+      userAgent: req.get('User-Agent'),
+      ip: req.ip
+    });
 
-      Logger.info('Serving slideshow interface', {
-        token: token.substring(0, 3) + '...',
-        userAgent: req.get('User-Agent'),
-        ip: req.ip
-      });
+    // Serve UI immediately - no waiting for iCloud data
+    res.sendFile(path.join(__dirname, '../../public/index.html'));
 
-      res.sendFile(path.join(__dirname, '../../public/index.html'));
-
-    } catch (error: any) {
-      if (error.statusCode === 404) {
-        Logger.warn('Album not found for slideshow request', {
-          token: token.substring(0, 3) + '...',
-          ip: req.ip
-        });
-        res.status(404).json({ error: 'Not found' });
-        return;
-      }
-
-      Logger.error('Error serving slideshow', {
+    // Trigger background iCloud data fetching for cache warming
+    // This happens asynchronously and doesn't block the response
+    icloudService.getAlbumData(token, false).catch((error: any) => {
+      Logger.warn('Background album fetch failed', {
         token: token.substring(0, 3) + '...',
         error: error.message
       });
-
-      res.status(503).json({ error: 'Service temporarily unavailable' });
-    }
-  })
+    });
+  }
 );
 
 export default router;

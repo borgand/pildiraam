@@ -144,11 +144,37 @@
         xhr.send();
     }
 
+    function loadAlbumMetadata() {
+        var url = '/api/album/' + SlideshowApp.state.albumToken + '/metadata';
+
+        makeRequest(url, function(error, data) {
+            if (error) {
+                console.error('Error loading metadata:', error);
+                return;
+            }
+
+            if (data && data.metadata) {
+                updateAlbumInfo(data.metadata);
+
+                if (data.loading) {
+                    // Still loading from iCloud, show progress
+                    updateLoadingMessage('Loading photos from iCloud...');
+
+                    // Retry metadata in a few seconds
+                    setTimeout(loadAlbumMetadata, 3000);
+                } else {
+                    // Metadata loaded, now try to get images
+                    loadImages();
+                }
+            }
+        });
+    }
+
     function loadImages() {
         if (SlideshowApp.state.isLoading) return;
 
         SlideshowApp.state.isLoading = true;
-        var url = '/api/album/' + SlideshowApp.state.albumToken + '/images';
+        var url = '/api/album/' + SlideshowApp.state.albumToken + '/images?limit=20';
 
         makeRequest(url, function(error, data) {
             SlideshowApp.state.isLoading = false;
@@ -159,10 +185,31 @@
                 return;
             }
 
+            if (data && data.metadata && data.metadata.loading) {
+                // Still loading from iCloud
+                updateLoadingMessage('Loading photos from iCloud... This may take a few minutes for large albums.');
+
+                // Retry in a few seconds
+                setTimeout(function() {
+                    SlideshowApp.state.isLoading = false;
+                    loadImages();
+                }, 5000);
+                return;
+            }
+
             SlideshowApp.state.images = data.images || [];
 
             if (SlideshowApp.state.images.length === 0) {
-                showError('No photos found in this album.');
+                if (data.metadata && data.metadata.totalImages > 0) {
+                    // Album has photos but they're still loading
+                    updateLoadingMessage('Found ' + data.metadata.totalImages + ' photos. Still loading from iCloud...');
+                    setTimeout(function() {
+                        SlideshowApp.state.isLoading = false;
+                        loadImages();
+                    }, 5000);
+                } else {
+                    showError('No photos found in this album.');
+                }
                 return;
             }
 
@@ -170,7 +217,38 @@
             hideError();
             hideLoading();
             startSlideshow();
+
+            // If we have fewer images than total, load more in background
+            if (data.metadata && data.metadata.totalImages > SlideshowApp.state.images.length) {
+                loadMoreImages(20, SlideshowApp.state.images.length);
+            }
         });
+    }
+
+    function loadMoreImages(limit, offset) {
+        var url = '/api/album/' + SlideshowApp.state.albumToken + '/images?limit=' + limit + '&offset=' + offset;
+
+        makeRequest(url, function(error, data) {
+            if (!error && data && data.images) {
+                // Append new images to existing array
+                SlideshowApp.state.images = SlideshowApp.state.images.concat(data.images);
+                updateAlbumInfo(data.metadata);
+
+                // Continue loading if there are more images
+                if (data.metadata && data.metadata.totalImages > SlideshowApp.state.images.length) {
+                    setTimeout(function() {
+                        loadMoreImages(20, SlideshowApp.state.images.length);
+                    }, 2000);
+                }
+            }
+        });
+    }
+
+    function updateLoadingMessage(message) {
+        var loadingText = document.querySelector('.loading-text');
+        if (loadingText) {
+            loadingText.textContent = message;
+        }
     }
 
     function updateAlbumInfo(metadata) {
@@ -399,7 +477,8 @@
 
     function refreshImages() {
         console.log('Refreshing images...');
-        loadImages();
+        SlideshowApp.state.isLoading = false; // Reset loading state
+        loadAlbumMetadata();
         if (SlideshowApp.config.weather) {
             loadWeather();
         }
@@ -408,7 +487,8 @@
     function bindEvents() {
         SlideshowApp.elements.retryButton.addEventListener('click', function() {
             showLoading();
-            loadImages();
+            SlideshowApp.state.isLoading = false; // Reset loading state
+            loadAlbumMetadata();
         });
 
         SlideshowApp.elements.prevButton.addEventListener('click', prevImage);
@@ -509,7 +589,7 @@
         SlideshowApp.state.refreshIntervalId = setInterval(refreshImages, SlideshowApp.config.refreshInterval);
 
         showLoading();
-        loadImages();
+        loadAlbumMetadata();
     }
 
     if (document.readyState === 'loading') {

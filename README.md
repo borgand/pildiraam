@@ -19,10 +19,13 @@ A TypeScript Node.js web service that creates a digital photo frame slideshow fr
 - **Keyboard shortcuts** (arrows, space, F for fullscreen)
 
 ### 🔄 Data Management
-- **Automatic refresh** every 30 minutes (configurable: 5-1440 minutes)
+- **Immediate UI loading** - No waiting for iCloud data to see the interface
+- **Progressive loading** - Start slideshow with first batch, load more in background
 - **Smart caching** with TTL and graceful fallbacks
+- **Automatic refresh** every 30 minutes (configurable: 5-1440 minutes)
 - **Manual refresh** endpoint for immediate updates
 - **Image randomization** with deterministic or true random modes
+- **Background image preloading** for smooth slideshow experience
 
 ### 🌤️ Overlays
 - **Clock overlay** with real-time updates
@@ -114,16 +117,38 @@ ALLOWED_IPS=127.0.0.1,::1
 ## API Endpoints
 
 ### Public Endpoints
-- `GET /album/:token` - Serve slideshow interface
+- `GET /` - Landing page with setup instructions
+- `GET /album/:token` - Serve slideshow interface (immediate response)
 - `GET /api/health` - Health check
 
 ### Album API
-- `GET /api/album/:token/images` - Get album images with metadata
+- `GET /api/album/:token/metadata` - Get quick album info (cached or loading state)
+- `GET /api/album/:token/images` - Get paginated album images (supports ?limit=20&offset=0)
 - `GET /api/album/:token/weather` - Get weather data
 - `POST /api/album/:token/refresh` - Force album refresh
 
 ### Admin API
 - `GET /api/cache/stats` - Cache statistics
+
+## Performance Features
+
+### ⚡ Instant Loading
+- **Immediate UI Response** - Slideshow interface loads instantly without waiting for iCloud
+- **Progressive Data Loading** - Images load in the background while you see the interface
+- **Smart Loading States** - Informative progress messages during iCloud data fetching
+
+### 🔄 Optimized Data Flow
+1. **UI First** - Interface appears immediately when visiting `/album/token`
+2. **Metadata Quick** - Basic album info loads first
+3. **Batch Loading** - Images load in chunks of 20 for faster initial display
+4. **Background Loading** - Remaining images load while slideshow starts
+5. **Cache Warmth** - Subsequent visits are instant thanks to intelligent caching
+
+### 📊 Large Album Support
+- **Pagination** - Handles albums with 1000+ photos efficiently
+- **Memory Management** - Only keeps necessary images in memory
+- **Retry Logic** - Automatic retry for failed iCloud requests
+- **Graceful Degradation** - Works even when iCloud is slow or unresponsive
 
 ## Controls
 
@@ -226,10 +251,12 @@ pildiraam/
    - Get API key from [OpenWeatherMap](https://openweathermap.org/api)
    - Check API key permissions and quota
 
-4. **Performance issues**
-   - Increase `CACHE_TTL_MINUTES` for longer caching
-   - Reduce slideshow interval
-   - Check server resources
+4. **Slow loading issues**
+   - **UI should appear instantly** - If the slideshow interface doesn't load immediately, check network connectivity
+   - **Images loading slowly** - This is normal for large albums. The slideshow will start with the first batch of images
+   - **"Loading from iCloud" messages** - Normal for first-time access or cache misses. Subsequent visits will be faster
+   - **Increase cache TTL** - Set `CACHE_TTL_MINUTES=1440` (24 hours) for longer caching
+   - **Check album size** - Albums with 1000+ photos may take several minutes for initial load
 
 ### Debug Mode
 

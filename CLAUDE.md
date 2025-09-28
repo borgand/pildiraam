@@ -34,12 +34,13 @@ Build a TypeScript Node.js web service that creates a digital photo frame slides
 ```
 
 ## Request Flow
-1. **Initial Request**: `GET /album/:token` serves HTML UI
-2. **Image Fetch**: Frontend calls `GET /api/album/:token/images`
-3. **Backend Fetch**: Server fetches from iCloud using token
-4. **Slideshow**: Display randomized images with 15-second default interval
-5. **Periodic Refresh**: Frontend timer calls API every 30 minutes for updates
-6. **Navigation**: Arrow keys and swipe gestures for manual control
+1. **Initial Request**: `GET /album/:token` serves HTML UI immediately (no waiting for iCloud)
+2. **Metadata Fetch**: Frontend calls `GET /api/album/:token/metadata` for quick album info
+3. **Progressive Loading**: Frontend calls `GET /api/album/:token/images?limit=20` for initial batch
+4. **Background Loading**: Automatically load more images while slideshow starts
+5. **Slideshow**: Display randomized images with 15-second default interval
+6. **Periodic Refresh**: Frontend timer calls API every 30 minutes for updates
+7. **Navigation**: Arrow keys and swipe gestures for manual control
 
 ## Core Requirements
 
@@ -70,10 +71,14 @@ Build a TypeScript Node.js web service that creates a digital photo frame slides
 
 ### 3. API Endpoints
 ```
-GET /album/:token                   # Serve slideshow HTML interface
-GET /api/album/:token/images        # Get randomized album images JSON
+GET /                               # Landing page with instructions
+GET /album/:token                   # Serve slideshow HTML interface (immediate response)
+GET /api/album/:token/metadata      # Get quick album metadata (cached or loading state)
+GET /api/album/:token/images        # Get paginated album images JSON (supports limit/offset)
 GET /api/album/:token/weather       # Get weather overlay data (optional)
 GET /api/health                     # Health check endpoint
+POST /api/album/:token/refresh      # Force manual album refresh
+GET /api/cache/stats                # Cache statistics (admin)
 ```
 
 ### 4. Data Models (TypeScript Interfaces)
@@ -268,28 +273,58 @@ digital-photo-frame/
 ## DEVELOPMENT NOTES FOR CLAUDE CODE
 
 ### Implementation Steps
--  [ ] Initialize TypeScript Node.js project with proper tsconfig.json
--  [ ] Set up Express.js with security middleware
--  [ ] Implement token-based routing for /album/:token
--  [ ] Integrate icloud-shared-album package to ftech album data and cache it
--  [ ] Create basic slideshow HTML/CSS/JS
--  [ ] Implement frontend refresh logic
--  [ ] Implement frontend navigation controls
--  [ ] Implement frontend fullscreen mode
--  [ ] Implement frontend error handling
--  [ ] Implement frontend health check endpoint
--  [ ] Implement frontend logging
--  [ ] Implement frontend caching
--  [ ] Implement frontend authentication
--  [ ] Implement frontend clock overlay
--  [ ] Implement frontend weather overlay
+-  [x] Initialize TypeScript Node.js project with proper tsconfig.json
+-  [x] Set up Express.js with security middleware
+-  [x] Implement token-based routing for /album/:token
+-  [x] Integrate icloud-shared-album package to fetch album data and cache it
+-  [x] Create basic slideshow HTML/CSS/JS
+-  [x] Implement frontend refresh logic
+-  [x] Implement frontend navigation controls
+-  [x] Implement frontend fullscreen mode
+-  [x] Implement frontend error handling
+-  [x] Implement health check endpoint
+-  [x] Implement backend logging
+-  [x] Implement backend caching
+-  [x] Implement authentication middleware
+-  [x] Implement frontend clock overlay
+-  [x] Implement frontend weather overlay
+-  [x] Create beautiful landing page with instructions
+-  [x] Optimize performance with progressive loading
+-  [x] Implement streaming/background image loading
 
 ### Key Implementation Priorities
-1. Security first - token validation and rate limiting
-2. when not limiting functionality, try to stick with ES5 for compatibility with older browsers such as iOS 9
-3. Error handling - graceful fallbacks for iCloud API failures
-4. Caching - minimize API calls to iCloud
-5. Direct image linking - no server-side image proxying needed
+1. **Performance first** - UI loads immediately, iCloud data fetches in background
+2. **Security** - token validation and rate limiting
+3. **ES5 compatibility** - for older browsers such as iOS 9
+4. **Progressive loading** - start slideshow with first batch, load more in background
+5. **Error handling** - graceful fallbacks for iCloud API failures
+6. **Caching** - minimize API calls to iCloud
+7. **Direct image linking** - no server-side image proxying needed
+
+### Performance Optimizations Implemented
+
+**Immediate UI Response:**
+- Album route serves HTML immediately without waiting for iCloud data
+- Background iCloud fetching triggered asynchronously
+- Loading states provide user feedback during data fetching
+
+**Progressive Loading:**
+- Metadata endpoint provides quick album info
+- Paginated image loading (20 images initially, more in background)
+- Slideshow starts with first batch while remaining images load
+- Automatic retry mechanisms for failed iCloud requests
+
+**Smart Caching:**
+- In-memory cache prevents repeated iCloud API calls
+- Cache-first strategy for instant responses
+- Background cache warming on album access
+- Graceful fallback to cached data on iCloud failures
+
+**Frontend Optimizations:**
+- Chunked image loading to avoid overwhelming slower connections
+- Loading progress indicators and informative messages
+- Automatic retry logic with exponential backoff
+- Background image preloading while slideshow is active
 
 ### Testing Strategy
 - Test with actual iCloud shared album token
