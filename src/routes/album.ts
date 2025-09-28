@@ -7,6 +7,10 @@ import Logger from '../utils/logger';
 
 const router = Router();
 
+router.get('/', (_req: Request, res: Response) => {
+  res.sendFile(path.join(__dirname, '../../public/landing.html'));
+});
+
 router.get('/album/:token',
   validateAlbumToken,
   validateSlideshowParams,
