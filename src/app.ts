@@ -6,6 +6,8 @@ import Logger from './utils/logger';
 import { securityHeaders, rateLimiter, ipFilter, requestLogger } from './middleware/security';
 import { errorHandler, notFoundHandler } from './middleware/errorHandler';
 import { basicAuth } from './services/authService';
+import albumRoutes from './routes/album';
+import apiRoutes from './routes/api';
 
 const app = express();
 
@@ -27,7 +29,10 @@ app.use(express.static(path.join(__dirname, '../public')));
 
 app.use(basicAuth);
 
-app.get('/api/health', (req, res) => {
+app.use('/', albumRoutes);
+app.use('/api', apiRoutes);
+
+app.get('/api/health', (_req, res) => {
   res.json({
     status: 'healthy',
     timestamp: new Date().toISOString(),
@@ -38,7 +43,7 @@ app.get('/api/health', (req, res) => {
 app.use(notFoundHandler);
 app.use(errorHandler);
 
-const server = app.listen(config.port, () => {
+app.listen(config.port, () => {
   Logger.info(`Pildiraam server started on port ${config.port}`, {
     nodeEnv: config.nodeEnv,
     port: config.port
