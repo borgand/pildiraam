@@ -145,17 +145,22 @@ class ICloudService {
 
     } catch (error: any) {
       const totalDuration = Date.now() - startTime;
+      const errorCode = error.status || error.statusCode;
+
       Logger.error('❌ Failed to fetch album from iCloud', {
         token: tokenShort,
         error: error.message,
         errorType: error.constructor.name,
-        statusCode: error.status || error.statusCode,
+        statusCode: errorCode,
         totalDuration: `${totalDuration}ms`,
         timing: {
           failurePoint: 'icloud_api_call',
           timeToFailure: `${totalDuration}ms`
         }
       });
+
+      // Set error state in cache
+      cacheService.setErrorState(token, error.message, errorCode);
 
       const cachedData = cacheService.getAlbumData(token);
       if (cachedData) {
@@ -167,6 +172,11 @@ class ICloudService {
 
       if (error.message && error.message.includes('not found')) {
         throw createError('Album not found', 404);
+      }
+
+      // For rate limiting errors, provide more specific message
+      if (errorCode === 509 || errorCode === 429) {
+        throw createError('iCloud rate limit reached. Please try again later.', 503);
       }
 
       throw createError('Failed to fetch album data', 503);

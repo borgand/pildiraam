@@ -23,7 +23,9 @@
             isLoading: false,
             touchStartX: 0,
             touchStartY: 0,
-            preloadWindow: 3 // Number of images to preload around current position
+            preloadWindow: 3, // Number of images to preload around current position
+            errorState: null,
+            autoRecoveryTimerId: null
         },
         elements: {},
         imageElements: [] // Store references to created img elements
@@ -101,15 +103,60 @@
         };
     }
 
-    function showError(message) {
+    function showError(message, canRetry) {
         SlideshowApp.elements.loadingScreen.classList.add('hidden');
         SlideshowApp.elements.slideshowContainer.classList.add('hidden');
         SlideshowApp.elements.errorMessage.textContent = message;
         SlideshowApp.elements.errorScreen.classList.remove('hidden');
+
+        // Enable/disable retry button based on error type
+        SlideshowApp.elements.retryButton.disabled = !canRetry;
+        if (!canRetry) {
+            SlideshowApp.elements.retryButton.textContent = 'Retry Disabled';
+            SlideshowApp.elements.retryButton.style.opacity = '0.5';
+        } else {
+            SlideshowApp.elements.retryButton.textContent = 'Retry';
+            SlideshowApp.elements.retryButton.style.opacity = '1';
+        }
     }
 
     function hideError() {
         SlideshowApp.elements.errorScreen.classList.add('hidden');
+        SlideshowApp.state.errorState = null;
+        clearAutoRecoveryTimer();
+    }
+
+    function handleErrorState(errorData) {
+        SlideshowApp.state.errorState = errorData;
+        var message = errorData.errorMessage || 'Failed to load album';
+
+        if (errorData.errorCode === 509 || errorData.errorCode === 429) {
+            message = 'iCloud rate limit reached. The service will automatically retry in 60 minutes.';
+        }
+
+        showError(message, errorData.canRetry);
+
+        // Set up 60-minute auto-recovery timer for rate limiting errors
+        if (errorData.errorCode === 509 || errorData.errorCode === 429) {
+            setupAutoRecoveryTimer();
+        }
+    }
+
+    function setupAutoRecoveryTimer() {
+        clearAutoRecoveryTimer();
+
+        console.log('Setting up 60-minute auto-recovery timer for rate limit');
+        SlideshowApp.state.autoRecoveryTimerId = setTimeout(function() {
+            console.log('Auto-recovery timer triggered - attempting retry');
+            manualRetry();
+        }, 60 * 60 * 1000); // 60 minutes
+    }
+
+    function clearAutoRecoveryTimer() {
+        if (SlideshowApp.state.autoRecoveryTimerId) {
+            clearTimeout(SlideshowApp.state.autoRecoveryTimerId);
+            SlideshowApp.state.autoRecoveryTimerId = null;
+        }
     }
 
     function showLoading() {
@@ -123,9 +170,10 @@
         SlideshowApp.elements.slideshowContainer.classList.remove('hidden');
     }
 
-    function makeRequest(url, callback) {
+    function makeRequest(url, callback, method) {
+        method = method || 'GET';
         var xhr = new XMLHttpRequest();
-        xhr.open('GET', url, true);
+        xhr.open(method, url, true);
         xhr.onreadystatechange = function() {
             if (xhr.readyState === 4) {
                 if (xhr.status === 200) {
@@ -152,13 +200,17 @@
         makeRequest(url, function(error, data) {
             if (error) {
                 console.error('Error loading metadata:', error);
+                showError('Failed to connect to server. Please check your connection.', true);
                 return;
             }
 
             if (data && data.metadata) {
                 updateAlbumInfo(data.metadata);
 
-                if (data.loading) {
+                if (data.error) {
+                    // Handle error state
+                    handleErrorState(data);
+                } else if (data.loading) {
                     // Still loading from iCloud, show progress
                     var message = data.fetchInProgress ?
                         'Loading photos from iCloud... (fetch in progress)' :
@@ -176,6 +228,31 @@
         });
     }
 
+    function manualRetry() {
+        console.log('Manual retry triggered');
+        clearAutoRecoveryTimer();
+        SlideshowApp.state.errorState = null;
+        SlideshowApp.state.isLoading = false;
+
+        // Call the refresh endpoint to clear error states
+        var refreshUrl = '/api/album/' + SlideshowApp.state.albumToken + '/refresh';
+
+        showLoading();
+        updateLoadingMessage('Retrying... Clearing error state and fetching fresh data.');
+
+        makeRequest(refreshUrl, function(error, data) {
+            if (error) {
+                console.error('Refresh failed:', error);
+                showError('Retry failed. Please check your connection.', true);
+                return;
+            }
+
+            console.log('Refresh successful, restarting metadata load');
+            // Start fresh metadata loading
+            loadAlbumMetadata();
+        }, 'POST');
+    }
+
     function loadImages() {
         if (SlideshowApp.state.isLoading) return;
 
@@ -187,7 +264,7 @@
 
             if (error) {
                 console.error('Error loading images:', error);
-                showError('Failed to load photos. Please check your connection.');
+                showError('Failed to load photos. Please check your connection.', true);
                 return;
             }
 
@@ -557,9 +634,13 @@
 
     function bindEvents() {
         SlideshowApp.elements.retryButton.addEventListener('click', function() {
-            showLoading();
-            SlideshowApp.state.isLoading = false; // Reset loading state
-            loadAlbumMetadata();
+            if (SlideshowApp.state.errorState) {
+                manualRetry();
+            } else {
+                showLoading();
+                SlideshowApp.state.isLoading = false; // Reset loading state
+                loadAlbumMetadata();
+            }
         });
 
         SlideshowApp.elements.prevButton.addEventListener('click', prevImage);

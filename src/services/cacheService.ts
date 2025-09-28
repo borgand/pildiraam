@@ -3,9 +3,17 @@ import { AlbumData } from '../types';
 import config from '../utils/config';
 import Logger from '../utils/logger';
 
+interface AlbumErrorState {
+  error: string;
+  errorCode?: number;
+  timestamp: Date;
+  canRetry: boolean;
+}
+
 class CacheService {
   private cache: NodeCache;
   private pendingFetches: Map<string, Promise<AlbumData>>;
+  private errorStates: Map<string, AlbumErrorState>;
 
   constructor() {
     this.cache = new NodeCache({
@@ -14,6 +22,7 @@ class CacheService {
       useClones: false
     });
     this.pendingFetches = new Map();
+    this.errorStates = new Map();
 
     this.cache.on('set', (key, _value) => {
       Logger.debug('Cache entry set', { key });
@@ -89,18 +98,57 @@ class CacheService {
     });
   }
 
-  getCacheStats(): { keys: number; hits: number; misses: number; ksize: number; vsize: number; pendingFetches: number } {
+  getErrorState(token: string): AlbumErrorState | undefined {
+    return this.errorStates.get(token);
+  }
+
+  setErrorState(token: string, error: string, errorCode?: number): void {
+    const canRetry = !errorCode || ![509, 429].includes(errorCode); // Don't auto-retry rate limits
+
+    const errorState: AlbumErrorState = {
+      error,
+      timestamp: new Date(),
+      canRetry
+    };
+
+    if (errorCode !== undefined) {
+      errorState.errorCode = errorCode;
+    }
+
+    this.errorStates.set(token, errorState);
+
+    Logger.error('🚨 Album error state set', {
+      token: token.substring(0, 3) + '...',
+      error,
+      errorCode,
+      canRetry,
+      timestamp: errorState.timestamp.toISOString()
+    });
+  }
+
+  clearErrorState(token: string): void {
+    if (this.errorStates.has(token)) {
+      this.errorStates.delete(token);
+      Logger.info('🔄 Album error state cleared', {
+        token: token.substring(0, 3) + '...'
+      });
+    }
+  }
+
+  getCacheStats(): { keys: number; hits: number; misses: number; ksize: number; vsize: number; pendingFetches: number; errorStates: number } {
     const stats = this.cache.getStats();
     return {
       ...stats,
-      pendingFetches: this.pendingFetches.size
+      pendingFetches: this.pendingFetches.size,
+      errorStates: this.errorStates.size
     };
   }
 
   flushAll(): void {
     this.cache.flushAll();
     this.pendingFetches.clear();
-    Logger.info('All cache entries and pending fetches flushed');
+    this.errorStates.clear();
+    Logger.info('All cache entries, pending fetches, and error states flushed');
   }
 }
 

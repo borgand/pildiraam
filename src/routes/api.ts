@@ -43,6 +43,36 @@ router.get('/album/:token/metadata', validateAlbumToken, asyncHandler(async (req
       return;
     }
 
+    // Check for error state
+    const errorState = cacheService.getErrorState(token);
+    if (errorState) {
+      const responseDuration = Date.now() - metadataStartTime;
+      Logger.info('⚠️ Metadata error state returned', {
+        token: token.substring(0, 3) + '...',
+        error: errorState.error,
+        errorCode: errorState.errorCode,
+        responseDuration: `${responseDuration}ms`
+      });
+
+      res.json({
+        metadata: {
+          streamName: 'Error',
+          userFirstName: '',
+          userLastName: '',
+          streamCtag: '',
+          itemsReturned: 0
+        },
+        lastSynced: errorState.timestamp,
+        cached: false,
+        loading: false,
+        error: true,
+        errorMessage: errorState.error,
+        errorCode: errorState.errorCode,
+        canRetry: errorState.canRetry
+      });
+      return;
+    }
+
     // Check if fetch is already in progress
     const isPending = cacheService.isPendingFetch(token);
 
@@ -308,17 +338,22 @@ router.post('/album/:token/refresh', validateAlbumToken, asyncHandler(async (req
   try {
     // Check current cache state before invalidation
     const cachedData = cacheService.getAlbumData(token);
+    const errorState = cacheService.getErrorState(token);
     const hadCachedData = !!cachedData;
+    const hadErrorState = !!errorState;
     const previousPhotoCount = cachedData?.photos?.length || 0;
 
     Logger.info('💾 Cache invalidation starting', {
       token: token.substring(0, 3) + '...',
       hadCachedData,
+      hadErrorState,
       previousPhotoCount,
-      previousLastSynced: cachedData?.lastSynced?.toISOString()
+      previousLastSynced: cachedData?.lastSynced?.toISOString(),
+      previousError: errorState?.error
     });
 
     cacheService.invalidateAlbum(token);
+    cacheService.clearErrorState(token);
 
     const fetchStartTime = Date.now();
     const albumData = await icloudService.getAlbumData(token, false);
