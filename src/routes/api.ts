@@ -18,9 +18,23 @@ router.get('/album/:token/metadata', validateAlbumToken, asyncHandler(async (req
   }
 
   try {
+    const metadataStartTime = Date.now();
+    Logger.info('📋 Metadata request', {
+      token: token.substring(0, 3) + '...',
+      requestTime: new Date().toISOString()
+    });
+
     // First check cache for quick response
     const cachedData = cacheService.getAlbumData(token);
     if (cachedData) {
+      const responseDuration = Date.now() - metadataStartTime;
+      Logger.info('⚡ Metadata served from cache', {
+        token: token.substring(0, 3) + '...',
+        albumName: cachedData.metadata.streamName,
+        photoCount: cachedData.photos.length,
+        responseDuration: `${responseDuration}ms`
+      });
+
       res.json({
         metadata: cachedData.metadata,
         lastSynced: cachedData.lastSynced,
@@ -70,6 +84,13 @@ router.get('/album/:token/images', validateAlbumToken, asyncHandler(async (req: 
   }
 
   try {
+    const requestStartTime = Date.now();
+    Logger.info('📊 API request for images', {
+      token: token.substring(0, 3) + '...',
+      params: { shuffle, limit, offset },
+      requestTime: new Date().toISOString()
+    });
+
     // First check if we have cached data
     const cachedData = cacheService.getAlbumData(token);
     if (cachedData) {
@@ -109,21 +130,27 @@ router.get('/album/:token/images', validateAlbumToken, asyncHandler(async (req: 
         }
       });
 
-      Logger.info('Images served from cache', {
+      const responseDuration = Date.now() - requestStartTime;
+      Logger.info('⚡ Images served from cache', {
         token: token.substring(0, 3) + '...',
         imageCount: processedImages.length,
         totalImages: cachedData.photos.length,
-        shuffled: shuffle === 'true'
+        shuffled: shuffle === 'true',
+        responseDuration: `${responseDuration}ms`,
+        performance: 'cache_hit'
       });
       return;
     }
 
     // If no cache, try to fetch from iCloud (this might be slow)
-    Logger.info('No cached data, fetching from iCloud', {
-      token: token.substring(0, 3) + '...'
+    Logger.info('⏰ No cached data, fetching from iCloud (this may be slow)', {
+      token: token.substring(0, 3) + '...',
+      warning: 'This will take time for large albums'
     });
 
+    const icloudFetchStart = Date.now();
     const albumData = await icloudService.getAlbumData(token);
+    const icloudFetchDuration = Date.now() - icloudFetchStart;
 
     let images = albumData.photos;
     if (shuffle === 'true') {
@@ -159,11 +186,17 @@ router.get('/album/:token/images', validateAlbumToken, asyncHandler(async (req: 
       }
     });
 
-    Logger.info('Images served from iCloud', {
+    const totalResponseDuration = Date.now() - requestStartTime;
+    Logger.info('🐌 Images served from iCloud (slow path)', {
       token: token.substring(0, 3) + '...',
       imageCount: processedImages.length,
       totalImages: albumData.photos.length,
-      shuffled: shuffle === 'true'
+      shuffled: shuffle === 'true',
+      timing: {
+        icloudFetch: `${icloudFetchDuration}ms`,
+        totalResponse: `${totalResponseDuration}ms`
+      },
+      performance: 'cache_miss_slow'
     });
 
   } catch (error: any) {
@@ -189,45 +222,175 @@ router.get('/album/:token/images', validateAlbumToken, asyncHandler(async (req: 
 }));
 
 router.get('/album/:token/weather', validateAlbumToken, asyncHandler(async (req: Request, res: Response) => {
-  const { lat, lon, city } = req.query;
-
-  const weatherData = await weatherService.getWeather(
-    lat ? parseFloat(lat as string) : undefined,
-    lon ? parseFloat(lon as string) : undefined,
-    city as string
-  );
-
-  if (weatherData) {
-    res.json(weatherData);
-  } else {
-    res.status(503).json({ error: 'Weather service unavailable' });
-  }
-}));
-
-router.post('/album/:token/refresh', validateAlbumToken, asyncHandler(async (req: Request, res: Response): Promise<void> => {
   const { token } = req.params;
+  const { lat, lon, city } = req.query;
+  const weatherStartTime = Date.now();
 
   if (!token) {
     res.status(404).json({ error: 'Not found' });
     return;
   }
 
-  Logger.info('Manual refresh requested', { token: token.substring(0, 3) + '...' });
-
-  cacheService.invalidateAlbum(token);
-  const albumData = await icloudService.getAlbumData(token, false);
-
-  res.json({
-    success: true,
-    message: 'Album refreshed successfully',
-    lastSynced: albumData.lastSynced,
-    photoCount: albumData.photos.length
+  Logger.info('🌤️ Weather request', {
+    token: token.substring(0, 3) + '...',
+    params: { lat, lon, city },
+    requestTime: new Date().toISOString()
   });
+
+  try {
+    const weatherData = await weatherService.getWeather(
+      lat ? parseFloat(lat as string) : undefined,
+      lon ? parseFloat(lon as string) : undefined,
+      city as string
+    );
+
+    const weatherDuration = Date.now() - weatherStartTime;
+
+    if (weatherData) {
+      Logger.info('☀️ Weather data served successfully', {
+        token: token.substring(0, 3) + '...',
+        location: city || `${lat},${lon}`,
+        responseDuration: `${weatherDuration}ms`,
+        hasWeatherData: true
+      });
+      res.json(weatherData);
+    } else {
+      Logger.warn('⛈️ Weather service unavailable', {
+        token: token.substring(0, 3) + '...',
+        location: city || `${lat},${lon}`,
+        responseDuration: `${weatherDuration}ms`,
+        error: 'No weather data returned'
+      });
+      res.status(503).json({ error: 'Weather service unavailable' });
+    }
+  } catch (error: any) {
+    const weatherDuration = Date.now() - weatherStartTime;
+    Logger.error('❌ Weather request failed', {
+      token: token.substring(0, 3) + '...',
+      error: error.message,
+      responseDuration: `${weatherDuration}ms`,
+      location: city || `${lat},${lon}`
+    });
+    res.status(503).json({ error: 'Weather service unavailable' });
+  }
 }));
 
-router.get('/cache/stats', (_req: Request, res: Response) => {
-  const stats = cacheService.getCacheStats();
-  res.json(stats);
+router.post('/album/:token/refresh', validateAlbumToken, asyncHandler(async (req: Request, res: Response): Promise<void> => {
+  const { token } = req.params;
+  const refreshStartTime = Date.now();
+
+  if (!token) {
+    res.status(404).json({ error: 'Not found' });
+    return;
+  }
+
+  Logger.info('🔄 Manual refresh requested', {
+    token: token.substring(0, 3) + '...',
+    requestTime: new Date().toISOString(),
+    userAgent: req.get('User-Agent'),
+    ip: req.ip
+  });
+
+  try {
+    // Check current cache state before invalidation
+    const cachedData = cacheService.getAlbumData(token);
+    const hadCachedData = !!cachedData;
+    const previousPhotoCount = cachedData?.photos?.length || 0;
+
+    Logger.info('💾 Cache invalidation starting', {
+      token: token.substring(0, 3) + '...',
+      hadCachedData,
+      previousPhotoCount,
+      previousLastSynced: cachedData?.lastSynced?.toISOString()
+    });
+
+    cacheService.invalidateAlbum(token);
+
+    const fetchStartTime = Date.now();
+    const albumData = await icloudService.getAlbumData(token, false);
+    const fetchDuration = Date.now() - fetchStartTime;
+    const totalRefreshDuration = Date.now() - refreshStartTime;
+
+    Logger.info('✅ Manual refresh completed successfully', {
+      token: token.substring(0, 3) + '...',
+      timing: {
+        icloudFetch: `${fetchDuration}ms`,
+        totalRefresh: `${totalRefreshDuration}ms`
+      },
+      changes: {
+        previousPhotoCount,
+        newPhotoCount: albumData.photos.length,
+        photoCountChange: albumData.photos.length - previousPhotoCount,
+        hadPreviousData: hadCachedData
+      },
+      newData: {
+        albumName: albumData.metadata.streamName,
+        lastSynced: albumData.lastSynced.toISOString(),
+        totalPhotos: albumData.photos.length
+      }
+    });
+
+    res.json({
+      success: true,
+      message: 'Album refreshed successfully',
+      lastSynced: albumData.lastSynced,
+      photoCount: albumData.photos.length,
+      refreshDuration: `${totalRefreshDuration}ms`,
+      changes: {
+        previousCount: previousPhotoCount,
+        newCount: albumData.photos.length,
+        difference: albumData.photos.length - previousPhotoCount
+      }
+    });
+
+  } catch (error: any) {
+    const totalRefreshDuration = Date.now() - refreshStartTime;
+    Logger.error('❌ Manual refresh failed', {
+      token: token.substring(0, 3) + '...',
+      error: error.message,
+      errorType: error.constructor.name,
+      totalRefreshDuration: `${totalRefreshDuration}ms`,
+      failurePoint: 'manual_refresh'
+    });
+
+    res.status(503).json({
+      error: 'Refresh failed',
+      message: 'Unable to refresh album data from iCloud',
+      duration: `${totalRefreshDuration}ms`
+    });
+  }
+}));
+
+router.get('/cache/stats', (req: Request, res: Response) => {
+  const statsStartTime = Date.now();
+
+  Logger.info('📊 Cache stats requested', {
+    requestTime: new Date().toISOString(),
+    userAgent: req.get('User-Agent'),
+    ip: req.ip
+  });
+
+  try {
+    const stats = cacheService.getCacheStats();
+    const statsDuration = Date.now() - statsStartTime;
+
+    Logger.info('📈 Cache stats served', {
+      responseDuration: `${statsDuration}ms`,
+      cacheStats: {
+        totalKeys: Object.keys(stats).length,
+        hasData: Object.keys(stats).length > 0
+      }
+    });
+
+    res.json(stats);
+  } catch (error: any) {
+    const statsDuration = Date.now() - statsStartTime;
+    Logger.error('❌ Cache stats request failed', {
+      error: error.message,
+      responseDuration: `${statsDuration}ms`
+    });
+    res.status(503).json({ error: 'Cache stats unavailable' });
+  }
 });
 
 export default router;

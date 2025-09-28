@@ -6,21 +6,66 @@ import { createError } from '../middleware/errorHandler';
 
 class ICloudService {
   async getAlbumData(token: string, useCache: boolean = true): Promise<AlbumData> {
+    const startTime = Date.now();
+    const tokenShort = token.substring(0, 3) + '...';
+
     if (useCache) {
       const cachedData = cacheService.getAlbumData(token);
       if (cachedData) {
+        const duration = Date.now() - startTime;
+        Logger.info('Album data served from cache', {
+          token: tokenShort,
+          photoCount: cachedData.photos.length,
+          albumName: cachedData.metadata.streamName,
+          duration: `${duration}ms`,
+          cached: true
+        });
         return cachedData;
       }
     }
 
     try {
-      Logger.info('Fetching album from iCloud', { token: token.substring(0, 3) + '...' });
+      Logger.info('🚀 Starting iCloud album fetch', {
+        token: tokenShort,
+        useCache,
+        startTime: new Date().toISOString()
+      });
 
+      const fetchStartTime = Date.now();
       const albumData = await getSharedAlbum(token);
+      const fetchDuration = Date.now() - fetchStartTime;
+
+      Logger.info('📡 iCloud API response received', {
+        token: tokenShort,
+        fetchDuration: `${fetchDuration}ms`,
+        hasPhotos: !!(albumData && albumData.photos),
+        photoCount: albumData?.photos?.length || 0,
+        albumMetadata: {
+          streamName: (albumData as any)?.streamName || 'Unknown',
+          userFirstName: (albumData as any)?.userFirstName || '',
+          userLastName: (albumData as any)?.userLastName || '',
+          streamCtag: (albumData as any)?.streamCtag || ''
+        }
+      });
 
       if (!albumData || !albumData.photos || albumData.photos.length === 0) {
+        const totalDuration = Date.now() - startTime;
+        Logger.warn('❌ No photos found in album', {
+          token: tokenShort,
+          totalDuration: `${totalDuration}ms`,
+          albumData: !!albumData,
+          photosArray: !!albumData?.photos,
+          photosLength: albumData?.photos?.length || 0
+        });
         throw createError('No photos found in album', 404);
       }
+
+      const processingStartTime = Date.now();
+      Logger.info('🔄 Processing album data', {
+        token: tokenShort,
+        photoCount: albumData.photos.length,
+        albumSize: this.estimateAlbumSize(albumData.photos.length)
+      });
 
       const processedData: AlbumData = {
         metadata: {
@@ -30,29 +75,69 @@ class ICloudService {
           streamCtag: (albumData as any).streamCtag || '',
           itemsReturned: albumData.photos.length
         },
-        photos: albumData.photos.map((photo: any): AlbumImage => ({
-          id: photo.photoGuid || photo.id || Math.random().toString(36),
-          url: photo.url || '',
-          derivatives: photo.derivatives || {},
-          dateCreated: photo.dateCreated,
-          caption: photo.caption
-        })),
+        photos: albumData.photos.map((photo: any, index: number): AlbumImage => {
+          // Log progress for very large albums
+          if (albumData.photos.length > 1000 && index % 500 === 0) {
+            Logger.info('📸 Processing photos progress', {
+              token: tokenShort,
+              processed: index,
+              total: albumData.photos.length,
+              progress: `${Math.round((index / albumData.photos.length) * 100)}%`
+            });
+          }
+
+          return {
+            id: photo.photoGuid || photo.id || Math.random().toString(36),
+            url: photo.url || '',
+            derivatives: photo.derivatives || {},
+            dateCreated: photo.dateCreated,
+            caption: photo.caption
+          };
+        }),
         lastSynced: new Date()
       };
 
-      Logger.info('Successfully fetched album from iCloud', {
-        token: token.substring(0, 3) + '...',
+      const processingDuration = Date.now() - processingStartTime;
+      const totalDuration = Date.now() - startTime;
+
+      Logger.info('✅ Successfully fetched and processed album from iCloud', {
+        token: tokenShort,
         photoCount: processedData.photos.length,
-        albumName: processedData.metadata.streamName
+        albumName: processedData.metadata.streamName,
+        timing: {
+          icloudFetch: `${fetchDuration}ms`,
+          dataProcessing: `${processingDuration}ms`,
+          totalDuration: `${totalDuration}ms`
+        },
+        performance: {
+          albumSize: this.estimateAlbumSize(processedData.photos.length),
+          photosPerSecond: Math.round(processedData.photos.length / (totalDuration / 1000)),
+          cacheWarming: 'starting'
+        }
       });
 
       cacheService.setAlbumData(token, processedData);
+
+      Logger.info('💾 Album cached successfully', {
+        token: tokenShort,
+        photoCount: processedData.photos.length,
+        cacheSize: this.estimateCacheSize(processedData)
+      });
+
       return processedData;
 
     } catch (error: any) {
-      Logger.error('Failed to fetch album from iCloud', {
-        token: token.substring(0, 3) + '...',
-        error: error.message
+      const totalDuration = Date.now() - startTime;
+      Logger.error('❌ Failed to fetch album from iCloud', {
+        token: tokenShort,
+        error: error.message,
+        errorType: error.constructor.name,
+        statusCode: error.status || error.statusCode,
+        totalDuration: `${totalDuration}ms`,
+        timing: {
+          failurePoint: 'icloud_api_call',
+          timeToFailure: `${totalDuration}ms`
+        }
       });
 
       const cachedData = cacheService.getAlbumData(token);
@@ -106,6 +191,27 @@ class ICloudService {
     }
 
     return image.url;
+  }
+
+  private estimateAlbumSize(photoCount: number): string {
+    if (photoCount < 10) return 'tiny';
+    if (photoCount < 50) return 'small';
+    if (photoCount < 200) return 'medium';
+    if (photoCount < 500) return 'large';
+    if (photoCount < 1000) return 'very large';
+    if (photoCount < 2000) return 'huge';
+    return 'massive';
+  }
+
+  private estimateCacheSize(albumData: AlbumData): string {
+    // Rough estimate of memory usage
+    const photosSize = albumData.photos.length * 0.5; // ~0.5KB per photo metadata
+    const metadataSize = 0.1; // ~0.1KB for metadata
+    const totalKB = photosSize + metadataSize;
+
+    if (totalKB < 1) return `${Math.round(totalKB * 1000)}B`;
+    if (totalKB < 1024) return `${Math.round(totalKB)}KB`;
+    return `${Math.round(totalKB / 1024)}MB`;
   }
 }
 

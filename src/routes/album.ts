@@ -28,10 +28,18 @@ router.get('/album/:token',
 
     // Trigger background iCloud data fetching for cache warming
     // This happens asynchronously and doesn't block the response
+    Logger.info('🔄 Triggering background iCloud fetch for cache warming', {
+      token: token.substring(0, 3) + '...',
+      requestId: Math.random().toString(36).substring(2, 8),
+      triggerTime: new Date().toISOString()
+    });
+
     icloudService.getAlbumData(token, false).catch((error: any) => {
-      Logger.warn('Background album fetch failed', {
+      Logger.warn('⚠️ Background album fetch failed', {
         token: token.substring(0, 3) + '...',
-        error: error.message
+        error: error.message,
+        errorType: error.constructor.name,
+        backgroundFetch: true
       });
     });
   }
