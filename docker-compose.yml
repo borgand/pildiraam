@@ -1,0 +1,25 @@
+version: '3.8'
+
+services:
+  pildiraam:
+    build: .
+    container_name: pildiraam-app
+    ports:
+      - "3000:3000"
+    environment:
+      - NODE_ENV=production
+      - PORT=3000
+      - CACHE_TTL_MINUTES=60
+    env_file:
+      - .env
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "node", "-e", "require('http').get('http://localhost:3000/api/health', (res) => { res.statusCode === 200 ? process.exit(0) : process.exit(1) }).on('error', () => process.exit(1))"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 40s
+    mem_limit: 256m
+    cpus: 0.25
+    volumes:
+      - /etc/localtime:/etc/localtime:ro

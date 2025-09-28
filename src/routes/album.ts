@@ -1,4 +1,4 @@
-import { Router } from 'express';
+import { Router, Request, Response } from 'express';
 import path from 'path';
 import { validateAlbumToken, validateSlideshowParams } from '../middleware/validation';
 import { asyncHandler } from '../middleware/errorHandler';
@@ -10,8 +10,13 @@ const router = Router();
 router.get('/album/:token',
   validateAlbumToken,
   validateSlideshowParams,
-  asyncHandler(async (req, res) => {
+  asyncHandler(async (req: Request, res: Response): Promise<void> => {
     const { token } = req.params;
+
+    if (!token) {
+      res.status(404).json({ error: 'Not found' });
+      return;
+    }
 
     try {
       await icloudService.getAlbumData(token);
@@ -30,7 +35,8 @@ router.get('/album/:token',
           token: token.substring(0, 3) + '...',
           ip: req.ip
         });
-        return res.status(404).json({ error: 'Not found' });
+        res.status(404).json({ error: 'Not found' });
+        return;
       }
 
       Logger.error('Error serving slideshow', {
@@ -38,7 +44,7 @@ router.get('/album/:token',
         error: error.message
       });
 
-      return res.status(503).json({ error: 'Service temporarily unavailable' });
+      res.status(503).json({ error: 'Service temporarily unavailable' });
     }
   })
 );

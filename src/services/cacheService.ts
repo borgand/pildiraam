@@ -13,15 +13,15 @@ class CacheService {
       useClones: false
     });
 
-    this.cache.on('set', (key, value) => {
+    this.cache.on('set', (key, _value) => {
       Logger.debug('Cache entry set', { key });
     });
 
-    this.cache.on('del', (key, value) => {
+    this.cache.on('del', (key, _value) => {
       Logger.debug('Cache entry deleted', { key });
     });
 
-    this.cache.on('expired', (key, value) => {
+    this.cache.on('expired', (key, _value) => {
       Logger.debug('Cache entry expired', { key });
     });
   }

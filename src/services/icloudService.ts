@@ -1,4 +1,4 @@
-import { getSharedAlbum } from 'icloud-shared-album';
+import getSharedAlbum from 'icloud-shared-album';
 import { AlbumData, AlbumImage } from '../types';
 import cacheService from './cacheService';
 import Logger from '../utils/logger';
@@ -24,10 +24,10 @@ class ICloudService {
 
       const processedData: AlbumData = {
         metadata: {
-          streamName: albumData.streamName || 'Untitled Album',
-          userFirstName: albumData.userFirstName || '',
-          userLastName: albumData.userLastName || '',
-          streamCtag: albumData.streamCtag || '',
+          streamName: (albumData as any).streamName || 'Untitled Album',
+          userFirstName: (albumData as any).userFirstName || '',
+          userLastName: (albumData as any).userLastName || '',
+          streamCtag: (albumData as any).streamCtag || '',
           itemsReturned: albumData.photos.length
         },
         photos: albumData.photos.map((photo: any): AlbumImage => ({
@@ -79,7 +79,11 @@ class ICloudService {
     const shuffled = [...images];
     for (let i = shuffled.length - 1; i > 0; i--) {
       const j = Math.floor(Math.random() * (i + 1));
-      [shuffled[i], shuffled[j]] = [shuffled[j], shuffled[i]];
+      const temp = shuffled[i];
+      if (shuffled[j] && temp) {
+        shuffled[i] = shuffled[j];
+        shuffled[j] = temp;
+      }
     }
     return shuffled;
   }
@@ -96,7 +100,9 @@ class ICloudService {
 
     if (heights.length > 0) {
       const bestHeight = heights[0];
-      return image.derivatives[bestHeight.toString()]?.url || image.url;
+      if (bestHeight !== undefined) {
+        return image.derivatives[bestHeight.toString()]?.url || image.url;
+      }
     }
 
     return image.url;

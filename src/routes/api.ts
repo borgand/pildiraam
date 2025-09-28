@@ -1,4 +1,4 @@
-import { Router } from 'express';
+import { Router, Request, Response } from 'express';
 import { validateAlbumToken } from '../middleware/validation';
 import { asyncHandler } from '../middleware/errorHandler';
 import icloudService from '../services/icloudService';
@@ -8,24 +8,34 @@ import Logger from '../utils/logger';
 
 const router = Router();
 
-router.get('/album/:token/images', validateAlbumToken, asyncHandler(async (req, res) => {
+router.get('/album/:token/images', validateAlbumToken, asyncHandler(async (req: Request, res: Response): Promise<void> => {
   const { token } = req.params;
   const { shuffle } = req.query;
 
+  if (!token) {
+    res.status(404).json({ error: 'Not found' });
+    return;
+  }
+
   const albumData = await icloudService.getAlbumData(token);
 
-  let images = albumData.photos.map(photo => ({
-    id: photo.id,
-    url: icloudService.getBestImageUrl(photo),
-    thumbnailUrl: icloudService.getBestImageUrl(photo, 480),
-    caption: photo.caption,
-    dateCreated: photo.dateCreated
-  }));
-
+  let images;
   if (shuffle === 'true') {
-    images = icloudService.shuffleImages(images);
+    images = icloudService.shuffleImages(albumData.photos).map(photo => ({
+      id: photo.id,
+      url: icloudService.getBestImageUrl(photo),
+      thumbnailUrl: icloudService.getBestImageUrl(photo, 480),
+      caption: photo.caption,
+      dateCreated: photo.dateCreated
+    }));
   } else {
-    images = icloudService.randomizeImages(images);
+    images = icloudService.randomizeImages(albumData.photos).map(photo => ({
+      id: photo.id,
+      url: icloudService.getBestImageUrl(photo),
+      thumbnailUrl: icloudService.getBestImageUrl(photo, 480),
+      caption: photo.caption,
+      dateCreated: photo.dateCreated
+    }));
   }
 
   res.json({
@@ -44,7 +54,7 @@ router.get('/album/:token/images', validateAlbumToken, asyncHandler(async (req, 
   });
 }));
 
-router.get('/album/:token/weather', validateAlbumToken, asyncHandler(async (req, res) => {
+router.get('/album/:token/weather', validateAlbumToken, asyncHandler(async (req: Request, res: Response) => {
   const { lat, lon, city } = req.query;
 
   const weatherData = await weatherService.getWeather(
@@ -60,8 +70,13 @@ router.get('/album/:token/weather', validateAlbumToken, asyncHandler(async (req,
   }
 }));
 
-router.post('/album/:token/refresh', validateAlbumToken, asyncHandler(async (req, res) => {
+router.post('/album/:token/refresh', validateAlbumToken, asyncHandler(async (req: Request, res: Response): Promise<void> => {
   const { token } = req.params;
+
+  if (!token) {
+    res.status(404).json({ error: 'Not found' });
+    return;
+  }
 
   Logger.info('Manual refresh requested', { token: token.substring(0, 3) + '...' });
 
@@ -76,7 +91,7 @@ router.post('/album/:token/refresh', validateAlbumToken, asyncHandler(async (req
   });
 }));
 
-router.get('/cache/stats', (req, res) => {
+router.get('/cache/stats', (_req: Request, res: Response) => {
   const stats = cacheService.getCacheStats();
   res.json(stats);
 });
