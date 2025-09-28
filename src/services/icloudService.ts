@@ -24,10 +24,27 @@ class ICloudService {
       }
     }
 
+    // Check if there's already a fetch in progress for this token
+    const pendingFetch = cacheService.getPendingFetch(token);
+    if (pendingFetch) {
+      Logger.info('🔄 Joining existing fetch in progress', {
+        token: tokenShort,
+        waitingFor: 'pending_fetch'
+      });
+      return await pendingFetch;
+    }
+
+    // Create and register the fetch promise
+    const fetchPromise = this.performICloudFetch(token, tokenShort, startTime);
+    cacheService.setPendingFetch(token, fetchPromise);
+
+    return await fetchPromise;
+  }
+
+  private async performICloudFetch(token: string, tokenShort: string, startTime: number): Promise<AlbumData> {
     try {
       Logger.info('🚀 Starting iCloud album fetch', {
         token: tokenShort,
-        useCache,
         startTime: new Date().toISOString()
       });
 

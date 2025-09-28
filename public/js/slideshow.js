@@ -160,10 +160,14 @@
 
                 if (data.loading) {
                     // Still loading from iCloud, show progress
-                    updateLoadingMessage('Loading photos from iCloud...');
+                    var message = data.fetchInProgress ?
+                        'Loading photos from iCloud... (fetch in progress)' :
+                        'Loading photos from iCloud...';
+                    updateLoadingMessage(message);
 
-                    // Retry metadata in a few seconds
-                    setTimeout(loadAlbumMetadata, 3000);
+                    // Use longer interval if fetch is in progress to reduce server load
+                    var retryInterval = data.fetchInProgress ? 8000 : 5000;
+                    setTimeout(loadAlbumMetadata, retryInterval);
                 } else {
                     // Metadata loaded, now try to get images
                     loadImages();
@@ -189,13 +193,17 @@
 
             if (data && data.metadata && data.metadata.loading) {
                 // Still loading from iCloud
-                updateLoadingMessage('Loading photos from iCloud... This may take a few minutes for large albums.');
+                var message = 'Loading photos from iCloud... This may take a few minutes for large albums.';
+                if (data.metadata.error) {
+                    message += ' (' + data.metadata.error + ')';
+                }
+                updateLoadingMessage(message);
 
-                // Retry in a few seconds
+                // Use longer retry interval to reduce server load
                 setTimeout(function() {
                     SlideshowApp.state.isLoading = false;
                     loadImages();
-                }, 5000);
+                }, 8000);
                 return;
             }
 
@@ -208,7 +216,7 @@
                     setTimeout(function() {
                         SlideshowApp.state.isLoading = false;
                         loadImages();
-                    }, 5000);
+                    }, 8000);
                 } else {
                     showError('No photos found in this album.');
                 }

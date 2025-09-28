@@ -43,10 +43,13 @@ router.get('/album/:token/metadata', validateAlbumToken, asyncHandler(async (req
       return;
     }
 
-    // If not cached, return minimal metadata immediately and start background fetch
+    // Check if fetch is already in progress
+    const isPending = cacheService.isPendingFetch(token);
+
+    // If not cached, return minimal metadata immediately and start background fetch if needed
     res.json({
       metadata: {
-        streamName: 'Loading...',
+        streamName: isPending ? 'Loading from iCloud...' : 'Loading...',
         userFirstName: '',
         userLastName: '',
         streamCtag: '',
@@ -54,16 +57,27 @@ router.get('/album/:token/metadata', validateAlbumToken, asyncHandler(async (req
       },
       lastSynced: new Date(),
       cached: false,
-      loading: true
+      loading: true,
+      fetchInProgress: isPending
     });
 
-    // Trigger background fetch for next request
-    icloudService.getAlbumData(token, false).catch((error: any) => {
-      Logger.warn('Background metadata fetch failed', {
-        token: token.substring(0, 3) + '...',
-        error: error.message
+    // Only trigger background fetch if not already in progress
+    if (!isPending) {
+      Logger.info('🎯 Starting new background fetch for metadata request', {
+        token: token.substring(0, 3) + '...'
       });
-    });
+
+      icloudService.getAlbumData(token, false).catch((error: any) => {
+        Logger.warn('Background metadata fetch failed', {
+          token: token.substring(0, 3) + '...',
+          error: error.message
+        });
+      });
+    } else {
+      Logger.info('🔄 Fetch already in progress, not starting duplicate', {
+        token: token.substring(0, 3) + '...'
+      });
+    }
 
   } catch (error: any) {
     Logger.error('Error fetching album metadata', {

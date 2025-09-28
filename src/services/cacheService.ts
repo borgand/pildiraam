@@ -5,6 +5,7 @@ import Logger from '../utils/logger';
 
 class CacheService {
   private cache: NodeCache;
+  private pendingFetches: Map<string, Promise<AlbumData>>;
 
   constructor() {
     this.cache = new NodeCache({
@@ -12,6 +13,7 @@ class CacheService {
       checkperiod: 60,
       useClones: false
     });
+    this.pendingFetches = new Map();
 
     this.cache.on('set', (key, _value) => {
       Logger.debug('Cache entry set', { key });
@@ -61,13 +63,44 @@ class CacheService {
     }
   }
 
-  getCacheStats(): { keys: number; hits: number; misses: number; ksize: number; vsize: number } {
-    return this.cache.getStats();
+  isPendingFetch(token: string): boolean {
+    return this.pendingFetches.has(token);
+  }
+
+  getPendingFetch(token: string): Promise<AlbumData> | undefined {
+    return this.pendingFetches.get(token);
+  }
+
+  setPendingFetch(token: string, promise: Promise<AlbumData>): void {
+    Logger.info('📥 Starting new fetch for album', {
+      token: token.substring(0, 3) + '...',
+      pendingFetches: this.pendingFetches.size
+    });
+
+    this.pendingFetches.set(token, promise);
+
+    // Clean up when promise resolves or rejects
+    promise.finally(() => {
+      this.pendingFetches.delete(token);
+      Logger.info('📤 Fetch completed, removed from pending', {
+        token: token.substring(0, 3) + '...',
+        remainingPending: this.pendingFetches.size
+      });
+    });
+  }
+
+  getCacheStats(): { keys: number; hits: number; misses: number; ksize: number; vsize: number; pendingFetches: number } {
+    const stats = this.cache.getStats();
+    return {
+      ...stats,
+      pendingFetches: this.pendingFetches.size
+    };
   }
 
   flushAll(): void {
     this.cache.flushAll();
-    Logger.info('All cache entries flushed');
+    this.pendingFetches.clear();
+    Logger.info('All cache entries and pending fetches flushed');
   }
 }
 
