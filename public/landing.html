@@ -1,0 +1,199 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Pildiraam - iCloud Photo Frame</title>
+    <link rel="stylesheet" href="/css/landing.css">
+    <link rel="icon" type="image/x-icon" href="data:image/x-icon;base64,">
+</head>
+<body>
+    <div class="container">
+        <header class="hero">
+            <div class="hero-content">
+                <h1 class="hero-title">
+                    <span class="hero-icon">🖼️</span>
+                    Pildiraam
+                </h1>
+                <p class="hero-subtitle">Transform your iCloud shared albums into beautiful digital photo frames</p>
+            </div>
+        </header>
+
+        <main class="main-content">
+            <section class="quick-start">
+                <div class="card">
+                    <h2>🚀 Quick Start</h2>
+                    <div class="token-input-section">
+                        <label for="album-token" class="input-label">Enter your iCloud album token:</label>
+                        <div class="input-group">
+                            <input
+                                type="text"
+                                id="album-token"
+                                class="token-input"
+                                placeholder="B0z5qAGN1JIFd3y"
+                                maxlength="15"
+                                pattern="[A-Za-z0-9]{15}"
+                            />
+                            <button id="start-slideshow" class="start-button" disabled>
+                                Start Slideshow
+                            </button>
+                        </div>
+                        <div id="token-error" class="error-message hidden">
+                            Please enter a valid 15-character album token
+                        </div>
+                    </div>
+
+                    <div class="options-section">
+                        <h3>Customize your experience:</h3>
+                        <div class="options-grid">
+                            <div class="option-group">
+                                <label for="interval">Slide interval:</label>
+                                <select id="interval">
+                                    <option value="15">15 seconds</option>
+                                    <option value="10">10 seconds</option>
+                                    <option value="30">30 seconds</option>
+                                    <option value="60">1 minute</option>
+                                </select>
+                            </div>
+                            <div class="option-group">
+                                <label for="refresh">Auto refresh:</label>
+                                <select id="refresh">
+                                    <option value="30">30 minutes</option>
+                                    <option value="15">15 minutes</option>
+                                    <option value="60">1 hour</option>
+                                    <option value="120">2 hours</option>
+                                </select>
+                            </div>
+                            <div class="option-group checkbox-group">
+                                <label>
+                                    <input type="checkbox" id="fullscreen">
+                                    <span class="checkmark"></span>
+                                    Start in fullscreen
+                                </label>
+                            </div>
+                            <div class="option-group checkbox-group">
+                                <label>
+                                    <input type="checkbox" id="clock">
+                                    <span class="checkmark"></span>
+                                    Show clock
+                                </label>
+                            </div>
+                            <div class="option-group checkbox-group">
+                                <label>
+                                    <input type="checkbox" id="weather">
+                                    <span class="checkmark"></span>
+                                    Show weather
+                                </label>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            </section>
+
+            <section class="instructions">
+                <div class="card">
+                    <h2>📋 How to get your album token</h2>
+                    <div class="steps">
+                        <div class="step">
+                            <div class="step-number">1</div>
+                            <div class="step-content">
+                                <h3>Create or open an iCloud shared album</h3>
+                                <p>Go to your Photos app and create a shared album, or open an existing one. Make sure it contains the photos you want to display.</p>
+                            </div>
+                        </div>
+
+                        <div class="step">
+                            <div class="step-number">2</div>
+                            <div class="step-content">
+                                <h3>Get the public link</h3>
+                                <p>In the shared album, tap "People" → "Public Website" and turn it on. Copy the public website link.</p>
+                            </div>
+                        </div>
+
+                        <div class="step">
+                            <div class="step-number">3</div>
+                            <div class="step-content">
+                                <h3>Extract the token</h3>
+                                <p>From the URL <code>https://www.icloud.com/sharedalbum/#B0z5qAGN1JIFd3y</code><br>
+                                Copy the 15-character token: <code>B0z5qAGN1JIFd3y</code></p>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            </section>
+
+            <section class="features">
+                <div class="card">
+                    <h2>✨ Features</h2>
+                    <div class="features-grid">
+                        <div class="feature">
+                            <div class="feature-icon">🖼️</div>
+                            <h3>Auto Slideshow</h3>
+                            <p>Automatically cycles through your photos with customizable timing</p>
+                        </div>
+
+                        <div class="feature">
+                            <div class="feature-icon">📱</div>
+                            <h3>Touch Controls</h3>
+                            <p>Swipe to navigate, tap to pause, pinch for fullscreen</p>
+                        </div>
+
+                        <div class="feature">
+                            <div class="feature-icon">🔄</div>
+                            <h3>Auto Refresh</h3>
+                            <p>Automatically syncs new photos from your iCloud album</p>
+                        </div>
+
+                        <div class="feature">
+                            <div class="feature-icon">🌤️</div>
+                            <h3>Smart Overlays</h3>
+                            <p>Optional clock and weather displays that don't interfere with your photos</p>
+                        </div>
+
+                        <div class="feature">
+                            <div class="feature-icon">📺</div>
+                            <h3>Fullscreen Mode</h3>
+                            <p>Immersive viewing experience perfect for digital photo frames</p>
+                        </div>
+
+                        <div class="feature">
+                            <div class="feature-icon">🔒</div>
+                            <h3>Privacy First</h3>
+                            <p>Your photos stay on iCloud - we just display them securely</p>
+                        </div>
+                    </div>
+                </div>
+            </section>
+
+            <section class="keyboard-shortcuts">
+                <div class="card">
+                    <h2>⌨️ Keyboard Shortcuts</h2>
+                    <div class="shortcuts-grid">
+                        <div class="shortcut">
+                            <kbd>←</kbd> <kbd>→</kbd>
+                            <span>Navigate between photos</span>
+                        </div>
+                        <div class="shortcut">
+                            <kbd>Space</kbd>
+                            <span>Play/pause slideshow</span>
+                        </div>
+                        <div class="shortcut">
+                            <kbd>F</kbd>
+                            <span>Toggle fullscreen</span>
+                        </div>
+                    </div>
+                </div>
+            </section>
+        </main>
+
+        <footer class="footer">
+            <div class="footer-content">
+                <p>&copy; 2024 Pildiraam - Digital Photo Frame</p>
+                <p>Transform your memories into beautiful displays</p>
+            </div>
+        </footer>
+    </div>
+
+    <script src="/js/landing.js"></script>
+</body>
+</html>

@@ -1,0 +1,67 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Pildiraam - Digital Photo Frame</title>
+    <link rel="stylesheet" href="/css/slideshow.css">
+    <link rel="icon" type="image/x-icon" href="data:image/x-icon;base64,">
+</head>
+<body>
+    <div id="loading-screen" class="loading-screen">
+        <div class="loading-spinner"></div>
+        <div class="loading-text">Loading photos...</div>
+    </div>
+
+    <div id="error-screen" class="error-screen hidden">
+        <div class="error-content">
+            <h2>⚠️ Error</h2>
+            <p id="error-message">Unable to load photos</p>
+            <button id="retry-button" class="retry-button">Retry</button>
+        </div>
+    </div>
+
+    <div id="slideshow-container" class="slideshow-container hidden">
+        <div id="image-container" class="image-container">
+            <img id="current-image" class="slideshow-image" alt="Photo" />
+            <img id="next-image" class="slideshow-image hidden" alt="Photo" />
+        </div>
+
+        <div id="controls" class="controls">
+            <button id="prev-button" class="nav-button prev-button" aria-label="Previous photo">‹</button>
+            <button id="play-pause-button" class="nav-button play-pause-button" aria-label="Play/Pause slideshow">⏸️</button>
+            <button id="next-button" class="nav-button next-button" aria-label="Next photo">›</button>
+            <button id="fullscreen-button" class="nav-button fullscreen-button" aria-label="Fullscreen">⛶</button>
+        </div>
+
+        <div id="info-overlay" class="info-overlay">
+            <div id="clock-overlay" class="clock-overlay hidden">
+                <div id="time-display" class="time-display"></div>
+                <div id="date-display" class="date-display"></div>
+            </div>
+
+            <div id="weather-overlay" class="weather-overlay hidden">
+                <div class="weather-content">
+                    <span id="weather-icon" class="weather-icon"></span>
+                    <div class="weather-info">
+                        <div id="weather-temp" class="weather-temp"></div>
+                        <div id="weather-location" class="weather-location"></div>
+                    </div>
+                </div>
+            </div>
+
+            <div id="album-info" class="album-info">
+                <div id="album-name" class="album-name"></div>
+                <div id="photo-counter" class="photo-counter"></div>
+                <div id="last-sync" class="last-sync"></div>
+            </div>
+        </div>
+
+        <div id="progress-bar" class="progress-bar">
+            <div id="progress-fill" class="progress-fill"></div>
+        </div>
+    </div>
+
+    <script src="/js/slideshow.js"></script>
+</body>
+</html>

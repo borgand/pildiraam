@@ -1,0 +1,520 @@
+(function() {
+    'use strict';
+
+    var SlideshowApp = {
+        config: {
+            interval: 15000,
+            refreshInterval: 30 * 60 * 1000,
+            fullscreen: false,
+            weather: false,
+            clock: false,
+            windowSize: 20
+        },
+        state: {
+            images: [],
+            currentIndex: 0,
+            windowStart: 0,
+            isPlaying: true,
+            albumToken: '',
+            intervalId: null,
+            refreshIntervalId: null,
+            progressIntervalId: null,
+            progressStartTime: 0,
+            isLoading: false,
+            touchStartX: 0,
+            touchStartY: 0
+        },
+        elements: {}
+    };
+
+    function getAlbumToken() {
+        var path = window.location.pathname;
+        var matches = path.match(/\/album\/([A-Za-z0-9]{15})/);
+        return matches ? matches[1] : null;
+    }
+
+    function getUrlParams() {
+        var params = {};
+        var search = window.location.search.substring(1);
+        if (search) {
+            var pairs = search.split('&');
+            for (var i = 0; i < pairs.length; i++) {
+                var pair = pairs[i].split('=');
+                if (pair.length === 2) {
+                    params[decodeURIComponent(pair[0])] = decodeURIComponent(pair[1]);
+                }
+            }
+        }
+        return params;
+    }
+
+    function parseConfig() {
+        var params = getUrlParams();
+
+        if (params.interval) {
+            var interval = parseInt(params.interval, 10);
+            if (interval >= 5 && interval <= 300) {
+                SlideshowApp.config.interval = interval * 1000;
+            }
+        }
+
+        if (params.refresh) {
+            var refresh = parseInt(params.refresh, 10);
+            if (refresh >= 5 && refresh <= 1440) {
+                SlideshowApp.config.refreshInterval = refresh * 60 * 1000;
+            }
+        }
+
+        SlideshowApp.config.fullscreen = params.fullscreen === 'true';
+        SlideshowApp.config.weather = params.weather === 'true';
+        SlideshowApp.config.clock = params.clock === 'true';
+    }
+
+    function initElements() {
+        SlideshowApp.elements = {
+            loadingScreen: document.getElementById('loading-screen'),
+            errorScreen: document.getElementById('error-screen'),
+            errorMessage: document.getElementById('error-message'),
+            retryButton: document.getElementById('retry-button'),
+            slideshowContainer: document.getElementById('slideshow-container'),
+            currentImage: document.getElementById('current-image'),
+            nextImage: document.getElementById('next-image'),
+            controls: document.getElementById('controls'),
+            prevButton: document.getElementById('prev-button'),
+            playPauseButton: document.getElementById('play-pause-button'),
+            nextButton: document.getElementById('next-button'),
+            fullscreenButton: document.getElementById('fullscreen-button'),
+            clockOverlay: document.getElementById('clock-overlay'),
+            timeDisplay: document.getElementById('time-display'),
+            dateDisplay: document.getElementById('date-display'),
+            weatherOverlay: document.getElementById('weather-overlay'),
+            weatherIcon: document.getElementById('weather-icon'),
+            weatherTemp: document.getElementById('weather-temp'),
+            weatherLocation: document.getElementById('weather-location'),
+            albumName: document.getElementById('album-name'),
+            photoCounter: document.getElementById('photo-counter'),
+            lastSync: document.getElementById('last-sync'),
+            progressBar: document.getElementById('progress-bar'),
+            progressFill: document.getElementById('progress-fill')
+        };
+    }
+
+    function showError(message) {
+        SlideshowApp.elements.loadingScreen.classList.add('hidden');
+        SlideshowApp.elements.slideshowContainer.classList.add('hidden');
+        SlideshowApp.elements.errorMessage.textContent = message;
+        SlideshowApp.elements.errorScreen.classList.remove('hidden');
+    }
+
+    function hideError() {
+        SlideshowApp.elements.errorScreen.classList.add('hidden');
+    }
+
+    function showLoading() {
+        SlideshowApp.elements.errorScreen.classList.add('hidden');
+        SlideshowApp.elements.slideshowContainer.classList.add('hidden');
+        SlideshowApp.elements.loadingScreen.classList.remove('hidden');
+    }
+
+    function hideLoading() {
+        SlideshowApp.elements.loadingScreen.classList.add('hidden');
+        SlideshowApp.elements.slideshowContainer.classList.remove('hidden');
+    }
+
+    function makeRequest(url, callback) {
+        var xhr = new XMLHttpRequest();
+        xhr.open('GET', url, true);
+        xhr.onreadystatechange = function() {
+            if (xhr.readyState === 4) {
+                if (xhr.status === 200) {
+                    try {
+                        var data = JSON.parse(xhr.responseText);
+                        callback(null, data);
+                    } catch (e) {
+                        callback(new Error('Invalid JSON response'));
+                    }
+                } else {
+                    callback(new Error('Request failed: ' + xhr.status));
+                }
+            }
+        };
+        xhr.onerror = function() {
+            callback(new Error('Network error'));
+        };
+        xhr.send();
+    }
+
+    function loadImages() {
+        if (SlideshowApp.state.isLoading) return;
+
+        SlideshowApp.state.isLoading = true;
+        var url = '/api/album/' + SlideshowApp.state.albumToken + '/images';
+
+        makeRequest(url, function(error, data) {
+            SlideshowApp.state.isLoading = false;
+
+            if (error) {
+                console.error('Error loading images:', error);
+                showError('Failed to load photos. Please check your connection.');
+                return;
+            }
+
+            SlideshowApp.state.images = data.images || [];
+
+            if (SlideshowApp.state.images.length === 0) {
+                showError('No photos found in this album.');
+                return;
+            }
+
+            updateAlbumInfo(data.metadata);
+            hideError();
+            hideLoading();
+            startSlideshow();
+        });
+    }
+
+    function updateAlbumInfo(metadata) {
+        if (metadata) {
+            SlideshowApp.elements.albumName.textContent = metadata.albumName || 'Photo Album';
+            SlideshowApp.elements.photoCounter.textContent =
+                (SlideshowApp.state.currentIndex + 1) + ' / ' + SlideshowApp.state.images.length;
+
+            if (metadata.lastSynced) {
+                var date = new Date(metadata.lastSynced);
+                SlideshowApp.elements.lastSync.textContent = 'Updated: ' + date.toLocaleString();
+            }
+        }
+    }
+
+    function preloadImage(src, callback) {
+        var img = new Image();
+        img.onload = function() {
+            callback(null, img);
+        };
+        img.onerror = function() {
+            callback(new Error('Failed to load image'));
+        };
+        img.src = src;
+    }
+
+    function displayImage(index) {
+        if (!SlideshowApp.state.images || SlideshowApp.state.images.length === 0) {
+            return;
+        }
+
+        var image = SlideshowApp.state.images[index];
+        if (!image) return;
+
+        var currentImg = SlideshowApp.elements.currentImage;
+        var nextImg = SlideshowApp.elements.nextImage;
+
+        preloadImage(image.url, function(error, loadedImg) {
+            if (error) {
+                console.error('Error loading image:', error);
+                return;
+            }
+
+            nextImg.src = image.url;
+            nextImg.alt = image.caption || 'Photo ' + (index + 1);
+
+            currentImg.classList.add('fade-out');
+            nextImg.classList.remove('hidden');
+            nextImg.classList.add('fade-in');
+
+            setTimeout(function() {
+                currentImg.src = nextImg.src;
+                currentImg.alt = nextImg.alt;
+                currentImg.classList.remove('fade-out');
+                currentImg.classList.add('fade-in');
+
+                nextImg.classList.add('hidden');
+                nextImg.classList.remove('fade-in');
+            }, 250);
+        });
+
+        SlideshowApp.elements.photoCounter.textContent =
+            (index + 1) + ' / ' + SlideshowApp.state.images.length;
+    }
+
+    function nextImage() {
+        if (SlideshowApp.state.images.length === 0) return;
+
+        SlideshowApp.state.currentIndex = (SlideshowApp.state.currentIndex + 1) % SlideshowApp.state.images.length;
+        displayImage(SlideshowApp.state.currentIndex);
+        resetProgress();
+    }
+
+    function prevImage() {
+        if (SlideshowApp.state.images.length === 0) return;
+
+        SlideshowApp.state.currentIndex = SlideshowApp.state.currentIndex === 0
+            ? SlideshowApp.state.images.length - 1
+            : SlideshowApp.state.currentIndex - 1;
+        displayImage(SlideshowApp.state.currentIndex);
+        resetProgress();
+    }
+
+    function togglePlayPause() {
+        if (SlideshowApp.state.isPlaying) {
+            pauseSlideshow();
+        } else {
+            resumeSlideshow();
+        }
+    }
+
+    function pauseSlideshow() {
+        SlideshowApp.state.isPlaying = false;
+        if (SlideshowApp.state.intervalId) {
+            clearInterval(SlideshowApp.state.intervalId);
+            SlideshowApp.state.intervalId = null;
+        }
+        if (SlideshowApp.state.progressIntervalId) {
+            clearInterval(SlideshowApp.state.progressIntervalId);
+            SlideshowApp.state.progressIntervalId = null;
+        }
+        SlideshowApp.elements.playPauseButton.textContent = '▶️';
+    }
+
+    function resumeSlideshow() {
+        SlideshowApp.state.isPlaying = true;
+        startInterval();
+        SlideshowApp.elements.playPauseButton.textContent = '⏸️';
+    }
+
+    function startInterval() {
+        if (SlideshowApp.state.intervalId) {
+            clearInterval(SlideshowApp.state.intervalId);
+        }
+        if (SlideshowApp.state.progressIntervalId) {
+            clearInterval(SlideshowApp.state.progressIntervalId);
+        }
+
+        SlideshowApp.state.intervalId = setInterval(nextImage, SlideshowApp.config.interval);
+        startProgress();
+    }
+
+    function startProgress() {
+        SlideshowApp.state.progressStartTime = Date.now();
+        SlideshowApp.elements.progressFill.style.width = '0%';
+
+        SlideshowApp.state.progressIntervalId = setInterval(function() {
+            var elapsed = Date.now() - SlideshowApp.state.progressStartTime;
+            var progress = Math.min((elapsed / SlideshowApp.config.interval) * 100, 100);
+            SlideshowApp.elements.progressFill.style.width = progress + '%';
+        }, 100);
+    }
+
+    function resetProgress() {
+        if (SlideshowApp.state.isPlaying) {
+            startProgress();
+        }
+    }
+
+    function startSlideshow() {
+        if (SlideshowApp.state.images.length === 0) return;
+
+        displayImage(0);
+        if (SlideshowApp.state.isPlaying) {
+            startInterval();
+        }
+    }
+
+    function toggleFullscreen() {
+        var elem = SlideshowApp.elements.slideshowContainer;
+
+        if (document.fullscreenElement || document.webkitFullscreenElement ||
+            document.mozFullScreenElement || document.msFullscreenElement) {
+
+            if (document.exitFullscreen) {
+                document.exitFullscreen();
+            } else if (document.webkitExitFullscreen) {
+                document.webkitExitFullscreen();
+            } else if (document.mozCancelFullScreen) {
+                document.mozCancelFullScreen();
+            } else if (document.msExitFullscreen) {
+                document.msExitFullscreen();
+            }
+        } else {
+            if (elem.requestFullscreen) {
+                elem.requestFullscreen();
+            } else if (elem.webkitRequestFullscreen) {
+                elem.webkitRequestFullscreen();
+            } else if (elem.mozRequestFullScreen) {
+                elem.mozRequestFullScreen();
+            } else if (elem.msRequestFullscreen) {
+                elem.msRequestFullscreen();
+            }
+        }
+    }
+
+    function updateClock() {
+        if (!SlideshowApp.config.clock) return;
+
+        var now = new Date();
+        var timeString = now.toLocaleTimeString([], {hour: '2-digit', minute:'2-digit'});
+        var dateString = now.toLocaleDateString([], {
+            weekday: 'long',
+            month: 'long',
+            day: 'numeric'
+        });
+
+        SlideshowApp.elements.timeDisplay.textContent = timeString;
+        SlideshowApp.elements.dateDisplay.textContent = dateString;
+    }
+
+    function loadWeather() {
+        if (!SlideshowApp.config.weather) return;
+
+        var url = '/api/album/' + SlideshowApp.state.albumToken + '/weather';
+
+        makeRequest(url, function(error, data) {
+            if (error || !data) {
+                console.error('Error loading weather:', error);
+                return;
+            }
+
+            SlideshowApp.elements.weatherTemp.textContent = data.temperature + '°C';
+            SlideshowApp.elements.weatherLocation.textContent = data.location;
+
+            if (data.icon) {
+                SlideshowApp.elements.weatherIcon.textContent = getWeatherEmoji(data.icon);
+            }
+        });
+    }
+
+    function getWeatherEmoji(iconCode) {
+        var emojiMap = {
+            '01d': '☀️', '01n': '🌙',
+            '02d': '⛅', '02n': '⛅',
+            '03d': '☁️', '03n': '☁️',
+            '04d': '☁️', '04n': '☁️',
+            '09d': '🌧️', '09n': '🌧️',
+            '10d': '🌦️', '10n': '🌦️',
+            '11d': '⛈️', '11n': '⛈️',
+            '13d': '🌨️', '13n': '🌨️',
+            '50d': '🌫️', '50n': '🌫️'
+        };
+        return emojiMap[iconCode] || '🌤️';
+    }
+
+    function refreshImages() {
+        console.log('Refreshing images...');
+        loadImages();
+        if (SlideshowApp.config.weather) {
+            loadWeather();
+        }
+    }
+
+    function bindEvents() {
+        SlideshowApp.elements.retryButton.addEventListener('click', function() {
+            showLoading();
+            loadImages();
+        });
+
+        SlideshowApp.elements.prevButton.addEventListener('click', prevImage);
+        SlideshowApp.elements.nextButton.addEventListener('click', nextImage);
+        SlideshowApp.elements.playPauseButton.addEventListener('click', togglePlayPause);
+        SlideshowApp.elements.fullscreenButton.addEventListener('click', toggleFullscreen);
+
+        document.addEventListener('keydown', function(e) {
+            switch(e.key || e.keyCode) {
+                case 'ArrowLeft':
+                case 37:
+                    e.preventDefault();
+                    prevImage();
+                    break;
+                case 'ArrowRight':
+                case 39:
+                    e.preventDefault();
+                    nextImage();
+                    break;
+                case ' ':
+                case 32:
+                    e.preventDefault();
+                    togglePlayPause();
+                    break;
+                case 'f':
+                case 'F':
+                case 70:
+                    e.preventDefault();
+                    toggleFullscreen();
+                    break;
+            }
+        });
+
+        document.addEventListener('touchstart', function(e) {
+            SlideshowApp.state.touchStartX = e.touches[0].clientX;
+            SlideshowApp.state.touchStartY = e.touches[0].clientY;
+        });
+
+        document.addEventListener('touchend', function(e) {
+            if (!SlideshowApp.state.touchStartX || !SlideshowApp.state.touchStartY) {
+                return;
+            }
+
+            var touchEndX = e.changedTouches[0].clientX;
+            var touchEndY = e.changedTouches[0].clientY;
+            var deltaX = SlideshowApp.state.touchStartX - touchEndX;
+            var deltaY = SlideshowApp.state.touchStartY - touchEndY;
+
+            if (Math.abs(deltaX) > Math.abs(deltaY) && Math.abs(deltaX) > 50) {
+                if (deltaX > 0) {
+                    nextImage();
+                } else {
+                    prevImage();
+                }
+            }
+
+            SlideshowApp.state.touchStartX = 0;
+            SlideshowApp.state.touchStartY = 0;
+        });
+
+        var controlsTimeout;
+        SlideshowApp.elements.slideshowContainer.addEventListener('mousemove', function() {
+            SlideshowApp.elements.controls.classList.add('visible');
+            clearTimeout(controlsTimeout);
+            controlsTimeout = setTimeout(function() {
+                SlideshowApp.elements.controls.classList.remove('visible');
+            }, 3000);
+        });
+    }
+
+    function init() {
+        SlideshowApp.state.albumToken = getAlbumToken();
+
+        if (!SlideshowApp.state.albumToken) {
+            showError('Invalid album URL');
+            return;
+        }
+
+        parseConfig();
+        initElements();
+        bindEvents();
+
+        if (SlideshowApp.config.clock) {
+            SlideshowApp.elements.clockOverlay.classList.remove('hidden');
+            updateClock();
+            setInterval(updateClock, 1000);
+        }
+
+        if (SlideshowApp.config.weather) {
+            SlideshowApp.elements.weatherOverlay.classList.remove('hidden');
+            loadWeather();
+        }
+
+        if (SlideshowApp.config.fullscreen) {
+            setTimeout(toggleFullscreen, 1000);
+        }
+
+        SlideshowApp.state.refreshIntervalId = setInterval(refreshImages, SlideshowApp.config.refreshInterval);
+
+        showLoading();
+        loadImages();
+    }
+
+    if (document.readyState === 'loading') {
+        document.addEventListener('DOMContentLoaded', init);
+    } else {
+        init();
+    }
+})();

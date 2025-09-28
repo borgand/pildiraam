@@ -1,0 +1,390 @@
+* {
+    margin: 0;
+    padding: 0;
+    box-sizing: border-box;
+}
+
+body {
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    background: #000;
+    color: #fff;
+    overflow: hidden;
+    user-select: none;
+    -webkit-user-select: none;
+    -moz-user-select: none;
+    -ms-user-select: none;
+}
+
+.hidden {
+    display: none !important;
+}
+
+/* Loading Screen */
+.loading-screen {
+    position: fixed;
+    top: 0;
+    left: 0;
+    width: 100%;
+    height: 100%;
+    background: #000;
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    align-items: center;
+    z-index: 1000;
+}
+
+.loading-spinner {
+    width: 60px;
+    height: 60px;
+    border: 4px solid rgba(255, 255, 255, 0.3);
+    border-top: 4px solid #fff;
+    border-radius: 50%;
+    animation: spin 1s linear infinite;
+}
+
+.loading-text {
+    margin-top: 20px;
+    font-size: 18px;
+    opacity: 0.8;
+}
+
+@keyframes spin {
+    0% { transform: rotate(0deg); }
+    100% { transform: rotate(360deg); }
+}
+
+/* Error Screen */
+.error-screen {
+    position: fixed;
+    top: 0;
+    left: 0;
+    width: 100%;
+    height: 100%;
+    background: #000;
+    display: flex;
+    justify-content: center;
+    align-items: center;
+    z-index: 1000;
+}
+
+.error-content {
+    text-align: center;
+    padding: 40px;
+    max-width: 500px;
+}
+
+.error-content h2 {
+    font-size: 48px;
+    margin-bottom: 20px;
+}
+
+.error-content p {
+    font-size: 18px;
+    margin-bottom: 30px;
+    opacity: 0.8;
+}
+
+.retry-button {
+    padding: 12px 24px;
+    font-size: 16px;
+    background: #007AFF;
+    color: #fff;
+    border: none;
+    border-radius: 8px;
+    cursor: pointer;
+    transition: background-color 0.2s;
+}
+
+.retry-button:hover {
+    background: #0056CC;
+}
+
+/* Slideshow Container */
+.slideshow-container {
+    position: relative;
+    width: 100vw;
+    height: 100vh;
+    overflow: hidden;
+}
+
+.image-container {
+    position: relative;
+    width: 100%;
+    height: 100%;
+}
+
+.slideshow-image {
+    position: absolute;
+    top: 0;
+    left: 0;
+    width: 100%;
+    height: 100%;
+    object-fit: contain;
+    transition: opacity 0.5s ease-in-out;
+    opacity: 1;
+}
+
+.slideshow-image.hidden {
+    opacity: 0;
+}
+
+.slideshow-image.fade-out {
+    opacity: 0;
+}
+
+.slideshow-image.fade-in {
+    opacity: 1;
+}
+
+/* Controls */
+.controls {
+    position: absolute;
+    bottom: 20px;
+    left: 50%;
+    transform: translateX(-50%);
+    display: flex;
+    gap: 15px;
+    background: rgba(0, 0, 0, 0.7);
+    backdrop-filter: blur(10px);
+    -webkit-backdrop-filter: blur(10px);
+    padding: 15px 20px;
+    border-radius: 25px;
+    opacity: 0;
+    transition: opacity 0.3s ease;
+}
+
+.slideshow-container:hover .controls,
+.controls.visible {
+    opacity: 1;
+}
+
+.nav-button {
+    background: rgba(255, 255, 255, 0.2);
+    border: none;
+    color: #fff;
+    width: 50px;
+    height: 50px;
+    border-radius: 50%;
+    font-size: 20px;
+    cursor: pointer;
+    transition: all 0.2s ease;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+}
+
+.nav-button:hover {
+    background: rgba(255, 255, 255, 0.3);
+    transform: scale(1.1);
+}
+
+.nav-button:active {
+    transform: scale(0.95);
+}
+
+.prev-button, .next-button {
+    font-size: 30px;
+    font-weight: bold;
+}
+
+/* Info Overlays */
+.info-overlay {
+    position: absolute;
+    top: 0;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    pointer-events: none;
+}
+
+/* Clock Overlay */
+.clock-overlay {
+    position: absolute;
+    top: 30px;
+    right: 30px;
+    text-align: right;
+    background: rgba(0, 0, 0, 0.6);
+    backdrop-filter: blur(10px);
+    -webkit-backdrop-filter: blur(10px);
+    padding: 20px;
+    border-radius: 15px;
+}
+
+.time-display {
+    font-size: 48px;
+    font-weight: 300;
+    line-height: 1;
+}
+
+.date-display {
+    font-size: 18px;
+    opacity: 0.8;
+    margin-top: 8px;
+}
+
+/* Weather Overlay */
+.weather-overlay {
+    position: absolute;
+    top: 30px;
+    left: 30px;
+    background: rgba(0, 0, 0, 0.6);
+    backdrop-filter: blur(10px);
+    -webkit-backdrop-filter: blur(10px);
+    padding: 20px;
+    border-radius: 15px;
+}
+
+.weather-content {
+    display: flex;
+    align-items: center;
+    gap: 15px;
+}
+
+.weather-icon {
+    font-size: 40px;
+}
+
+.weather-temp {
+    font-size: 32px;
+    font-weight: 300;
+}
+
+.weather-location {
+    font-size: 14px;
+    opacity: 0.8;
+}
+
+/* Album Info */
+.album-info {
+    position: absolute;
+    bottom: 100px;
+    left: 30px;
+    background: rgba(0, 0, 0, 0.6);
+    backdrop-filter: blur(10px);
+    -webkit-backdrop-filter: blur(10px);
+    padding: 15px 20px;
+    border-radius: 12px;
+    max-width: 300px;
+}
+
+.album-name {
+    font-size: 16px;
+    font-weight: 500;
+    margin-bottom: 5px;
+}
+
+.photo-counter {
+    font-size: 14px;
+    opacity: 0.8;
+    margin-bottom: 3px;
+}
+
+.last-sync {
+    font-size: 12px;
+    opacity: 0.6;
+}
+
+/* Progress Bar */
+.progress-bar {
+    position: absolute;
+    bottom: 0;
+    left: 0;
+    right: 0;
+    height: 4px;
+    background: rgba(255, 255, 255, 0.3);
+}
+
+.progress-fill {
+    height: 100%;
+    background: linear-gradient(90deg, #007AFF, #00D2FF);
+    width: 0%;
+    transition: width 0.1s linear;
+}
+
+/* Mobile Optimizations */
+@media (max-width: 768px) {
+    .clock-overlay {
+        top: 20px;
+        right: 20px;
+        padding: 15px;
+    }
+
+    .time-display {
+        font-size: 36px;
+    }
+
+    .date-display {
+        font-size: 16px;
+    }
+
+    .weather-overlay {
+        top: 20px;
+        left: 20px;
+        padding: 15px;
+    }
+
+    .weather-temp {
+        font-size: 24px;
+    }
+
+    .album-info {
+        bottom: 80px;
+        left: 20px;
+        right: 20px;
+        max-width: none;
+    }
+
+    .controls {
+        bottom: 15px;
+        padding: 12px 15px;
+        gap: 12px;
+    }
+
+    .nav-button {
+        width: 45px;
+        height: 45px;
+        font-size: 18px;
+    }
+
+    .prev-button, .next-button {
+        font-size: 24px;
+    }
+}
+
+/* Touch/Swipe Indicators */
+.touch-indicator {
+    position: absolute;
+    top: 50%;
+    transform: translateY(-50%);
+    font-size: 24px;
+    opacity: 0.5;
+    animation: pulse 2s infinite;
+    pointer-events: none;
+}
+
+.touch-indicator.left {
+    left: 20px;
+}
+
+.touch-indicator.right {
+    right: 20px;
+}
+
+@keyframes pulse {
+    0%, 100% { opacity: 0.3; }
+    50% { opacity: 0.7; }
+}
+
+/* Fullscreen styles */
+.slideshow-container:-webkit-full-screen {
+    background: #000;
+}
+
+.slideshow-container:-moz-full-screen {
+    background: #000;
+}
+
+.slideshow-container:fullscreen {
+    background: #000;
+}
