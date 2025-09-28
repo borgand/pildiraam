@@ -6,10 +6,6 @@ import Logger from '../utils/logger';
 
 const router = Router();
 
-router.get('/', (_req: Request, res: Response) => {
-  res.sendFile(path.join(__dirname, '../../public/landing.html'));
-});
-
 router.get('/album/:token',
   validateAlbumToken,
   validateSlideshowParams,
@@ -28,7 +24,7 @@ router.get('/album/:token',
     });
 
     // Serve UI immediately - no waiting for iCloud data
-    res.sendFile(path.join(__dirname, '../../public/index.html'));
+    res.sendFile(path.join(__dirname, '../../public/album.html'));
 
     // Trigger background iCloud data fetching for cache warming
     // This happens asynchronously and doesn't block the response
