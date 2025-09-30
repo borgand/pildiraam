@@ -12,6 +12,7 @@ export interface AlbumImage {
   };
   dateCreated?: string;
   caption?: string;
+  batchNotes?: string | null;
 }
 
 export interface AlbumMetadata {

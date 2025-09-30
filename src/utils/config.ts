@@ -11,6 +11,12 @@ export const config = {
   basicAuthUser: process.env['BASIC_AUTH_USER'],
   basicAuthPass: process.env['BASIC_AUTH_PASS'],
   allowedIps: process.env['ALLOWED_IPS']?.split(',').map(ip => ip.trim()) || [],
+  imageCache: {
+    enabled: process.env['IMAGE_CACHE_ENABLED'] !== 'false', // enabled by default
+    directory: process.env['IMAGE_CACHE_DIR'] || './cache/images',
+    maxSizeGB: parseFloat(process.env['IMAGE_CACHE_MAX_SIZE_GB'] || '5'),
+    initialLoadCount: parseInt(process.env['IMAGE_CACHE_INITIAL_LOAD'] || '40', 10)
+  },
   isDevelopment: () => config.nodeEnv === 'development',
   isProduction: () => config.nodeEnv === 'production'
 };

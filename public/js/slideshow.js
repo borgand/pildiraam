@@ -96,6 +96,8 @@
             weatherTemp: document.getElementById('weather-temp'),
             weatherLocation: document.getElementById('weather-location'),
             albumName: document.getElementById('album-name'),
+            photoCaption: document.getElementById('photo-caption'),
+            batchNotes: document.getElementById('batch-notes'),
             photoCounter: document.getElementById('photo-counter'),
             lastSync: document.getElementById('last-sync'),
             progressBar: document.getElementById('progress-bar'),
@@ -131,7 +133,7 @@
         var message = errorData.errorMessage || 'Failed to load album';
 
         if (errorData.errorCode === 509 || errorData.errorCode === 429) {
-            message = 'iCloud rate limit reached. The service will automatically retry in 60 minutes.';
+            message = 'iCloud rate limit reached. Please use the retry button or wait for automatic retry in 60 minutes. Avoid reloading the page to prevent further rate limiting.';
         }
 
         showError(message, errorData.canRetry);
@@ -139,6 +141,12 @@
         // Set up 60-minute auto-recovery timer for rate limiting errors
         if (errorData.errorCode === 509 || errorData.errorCode === 429) {
             setupAutoRecoveryTimer();
+
+            // Stop any ongoing metadata polling to avoid making the rate limiting worse
+            if (SlideshowApp.state.refreshIntervalId) {
+                clearInterval(SlideshowApp.state.refreshIntervalId);
+                SlideshowApp.state.refreshIntervalId = null;
+            }
         }
     }
 
@@ -195,6 +203,13 @@
     }
 
     function loadAlbumMetadata() {
+        // Prevent additional requests if we're already in a rate limited state
+        if (SlideshowApp.state.errorState &&
+            (SlideshowApp.state.errorState.errorCode === 509 || SlideshowApp.state.errorState.errorCode === 429)) {
+            console.log('Skipping metadata request - already rate limited');
+            return;
+        }
+
         var url = '/api/album/' + SlideshowApp.state.albumToken + '/metadata';
 
         makeRequest(url, function(error, data) {
@@ -217,8 +232,8 @@
                         'Loading photos from iCloud...';
                     updateLoadingMessage(message);
 
-                    // Use longer interval if fetch is in progress to reduce server load
-                    var retryInterval = data.fetchInProgress ? 8000 : 5000;
+                    // Use much longer intervals to avoid rate limiting
+                    var retryInterval = data.fetchInProgress ? 15000 : 10000;
                     setTimeout(loadAlbumMetadata, retryInterval);
                 } else {
                     // Metadata loaded, now try to get images
@@ -229,13 +244,14 @@
     }
 
     function manualRetry() {
-        console.log('Manual retry triggered');
+        console.log('Manual retry triggered, album token:', SlideshowApp.state.albumToken);
         clearAutoRecoveryTimer();
         SlideshowApp.state.errorState = null;
         SlideshowApp.state.isLoading = false;
 
         // Call the refresh endpoint to clear error states
         var refreshUrl = '/api/album/' + SlideshowApp.state.albumToken + '/refresh';
+        console.log('Making refresh request to:', refreshUrl);
 
         showLoading();
         updateLoadingMessage('Retrying... Clearing error state and fetching fresh data.');
@@ -276,11 +292,11 @@
                 }
                 updateLoadingMessage(message);
 
-                // Use longer retry interval to reduce server load
+                // Use longer retry interval to reduce server load and avoid rate limiting
                 setTimeout(function() {
                     SlideshowApp.state.isLoading = false;
                     loadImages();
-                }, 8000);
+                }, 15000);
                 return;
             }
 
@@ -293,7 +309,7 @@
                     setTimeout(function() {
                         SlideshowApp.state.isLoading = false;
                         loadImages();
-                    }, 8000);
+                    }, 15000);
                 } else {
                     showError('No photos found in this album.');
                 }
@@ -431,7 +447,9 @@
 
             // Only set src if not already set to avoid re-downloading
             if (imgElement && imageData && !imgElement.src) {
-                imgElement.src = imageData.url;
+                // Use proxy endpoint to bypass CSP issues
+                var proxyUrl = '/api/album/' + SlideshowApp.state.albumToken + '/image-proxy?url=' + encodeURIComponent(imageData.url);
+                imgElement.src = proxyUrl;
             }
         }
     }
@@ -454,6 +472,44 @@
         // Update photo counter
         SlideshowApp.elements.photoCounter.textContent =
             (index + 1) + ' / ' + SlideshowApp.state.images.length;
+
+        // Update photo info (caption, batch notes, date)
+        updatePhotoInfo(index);
+    }
+
+    function updatePhotoInfo(index) {
+        if (!SlideshowApp.state.images || index >= SlideshowApp.state.images.length) {
+            return;
+        }
+
+        var currentPhoto = SlideshowApp.state.images[index];
+
+        // Update photo caption
+        if (currentPhoto.caption && currentPhoto.caption.trim()) {
+            SlideshowApp.elements.photoCaption.textContent = currentPhoto.caption;
+            SlideshowApp.elements.photoCaption.style.display = 'block';
+        } else {
+            SlideshowApp.elements.photoCaption.style.display = 'none';
+        }
+
+        // Update batch notes
+        if (currentPhoto.batchNotes && currentPhoto.batchNotes.trim()) {
+            SlideshowApp.elements.batchNotes.textContent = currentPhoto.batchNotes;
+            SlideshowApp.elements.batchNotes.style.display = 'block';
+        } else {
+            SlideshowApp.elements.batchNotes.style.display = 'none';
+        }
+
+        // Update date (replace "last sync" with photo date)
+        if (currentPhoto.dateCreated) {
+            var photoDate = new Date(currentPhoto.dateCreated);
+            var formattedDate = photoDate.getDate().toString().padStart(2, '0') + '.' +
+                              (photoDate.getMonth() + 1).toString().padStart(2, '0') + '.' +
+                              photoDate.getFullYear();
+            SlideshowApp.elements.lastSync.textContent = formattedDate;
+        } else {
+            SlideshowApp.elements.lastSync.textContent = '';
+        }
     }
 
     function nextImage() {
@@ -634,9 +690,12 @@
 
     function bindEvents() {
         SlideshowApp.elements.retryButton.addEventListener('click', function() {
+            console.log('Retry button clicked! Error state:', SlideshowApp.state.errorState);
             if (SlideshowApp.state.errorState) {
+                console.log('Calling manualRetry()');
                 manualRetry();
             } else {
+                console.log('No error state, calling loadAlbumMetadata()');
                 showLoading();
                 SlideshowApp.state.isLoading = false; // Reset loading state
                 loadAlbumMetadata();
@@ -702,12 +761,43 @@
         });
 
         var controlsTimeout;
-        SlideshowApp.elements.slideshowContainer.addEventListener('mousemove', function() {
+        var controlsVisible = false;
+
+        function showControls() {
             SlideshowApp.elements.controls.classList.add('visible');
+            controlsVisible = true;
             clearTimeout(controlsTimeout);
             controlsTimeout = setTimeout(function() {
                 SlideshowApp.elements.controls.classList.remove('visible');
+                controlsVisible = false;
             }, 3000);
+        }
+
+        function toggleControls() {
+            if (controlsVisible) {
+                SlideshowApp.elements.controls.classList.remove('visible');
+                controlsVisible = false;
+                clearTimeout(controlsTimeout);
+            } else {
+                showControls();
+            }
+        }
+
+        // Show controls on mouse movement
+        SlideshowApp.elements.slideshowContainer.addEventListener('mousemove', showControls);
+
+        // Toggle controls when clicking outside control area
+        SlideshowApp.elements.slideshowContainer.addEventListener('click', function(e) {
+            if (!SlideshowApp.elements.controls.contains(e.target)) {
+                toggleControls();
+            }
+        });
+
+        // Prevent control toggle when clicking on controls themselves
+        SlideshowApp.elements.controls.addEventListener('click', function(e) {
+            e.stopPropagation();
+            // Reset the auto-hide timer when interacting with controls
+            showControls();
         });
     }
 
@@ -738,7 +828,8 @@
             setTimeout(toggleFullscreen, 1000);
         }
 
-        SlideshowApp.state.refreshIntervalId = setInterval(refreshImages, SlideshowApp.config.refreshInterval);
+        // Disable auto-refresh during development to avoid rate limiting
+        // SlideshowApp.state.refreshIntervalId = setInterval(refreshImages, SlideshowApp.config.refreshInterval);
 
         showLoading();
         loadAlbumMetadata();

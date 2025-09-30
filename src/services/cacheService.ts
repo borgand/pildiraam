@@ -103,7 +103,8 @@ class CacheService {
   }
 
   setErrorState(token: string, error: string, errorCode?: number): void {
-    const canRetry = !errorCode || ![509, 429].includes(errorCode); // Don't auto-retry rate limits
+    // Always allow manual retry, but automatic retries are controlled elsewhere
+    const canRetry = true;
 
     const errorState: AlbumErrorState = {
       error,

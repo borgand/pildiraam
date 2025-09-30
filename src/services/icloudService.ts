@@ -62,7 +62,10 @@ class ICloudService {
           userFirstName: (albumData as any)?.userFirstName || '',
           userLastName: (albumData as any)?.userLastName || '',
           streamCtag: (albumData as any)?.streamCtag || ''
-        }
+        },
+        // Debug: Log available fields to understand data structure
+        samplePhotoFields: albumData?.photos?.[0] ? Object.keys(albumData.photos[0]) : [],
+        albumDataFields: Object.keys(albumData || {})
       });
 
       if (!albumData || !albumData.photos || albumData.photos.length === 0) {
@@ -108,7 +111,8 @@ class ICloudService {
             url: photo.url || '',
             derivatives: photo.derivatives || {},
             dateCreated: photo.dateCreated,
-            caption: photo.caption
+            caption: photo.caption,
+            batchNotes: photo.batchNotes || photo.batchComment || photo.notes || photo.comment || null
           };
         }),
         lastSynced: new Date()

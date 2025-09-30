@@ -10,6 +10,9 @@ pids
 *.seed
 *.pid.lock
 
+# image cache
+cache/images
+
 # Coverage directory used by tools like istanbul
 coverage/
 *.lcov

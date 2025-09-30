@@ -4,6 +4,7 @@ import { asyncHandler } from '../middleware/errorHandler';
 import icloudService from '../services/icloudService';
 import weatherService from '../services/weatherService';
 import cacheService from '../services/cacheService';
+import imageCacheService from '../services/imageCacheService';
 import Logger from '../utils/logger';
 
 const router = Router();
@@ -160,7 +161,8 @@ router.get('/album/:token/images', validateAlbumToken, asyncHandler(async (req: 
         url: icloudService.getBestImageUrl(photo),
         thumbnailUrl: icloudService.getBestImageUrl(photo, 480),
         caption: photo.caption,
-        dateCreated: photo.dateCreated
+        dateCreated: photo.dateCreated,
+        batchNotes: photo.batchNotes
       }));
 
       res.json({
@@ -216,7 +218,8 @@ router.get('/album/:token/images', validateAlbumToken, asyncHandler(async (req: 
       url: icloudService.getBestImageUrl(photo),
       thumbnailUrl: icloudService.getBestImageUrl(photo, 480),
       caption: photo.caption,
-      dateCreated: photo.dateCreated
+      dateCreated: photo.dateCreated,
+      batchNotes: photo.batchNotes
     }));
 
     res.json({
@@ -441,5 +444,366 @@ router.get('/cache/stats', (req: Request, res: Response) => {
     res.status(503).json({ error: 'Cache stats unavailable' });
   }
 });
+
+// Test endpoint to simulate error states
+router.post('/test-error/:token', validateAlbumToken, (req: Request, res: Response) => {
+  const { token } = req.params;
+
+  if (!token) {
+    res.status(404).json({ error: 'Not found' });
+    return;
+  }
+
+  // Set a test error state
+  cacheService.setErrorState(token, 'Request failed with status code 509', 509);
+
+  res.json({
+    success: true,
+    message: 'Test error state set for token ' + token.substring(0, 3) + '...'
+  });
+});
+
+// Image proxy endpoint with cache-first serving
+router.get('/album/:token/image-proxy', validateAlbumToken, asyncHandler(async (req: Request, res: Response): Promise<void> => {
+  const { token } = req.params;
+  const { url } = req.query;
+
+  if (!token) {
+    res.status(404).json({ error: 'Not found' });
+    return;
+  }
+
+  if (!url || typeof url !== 'string') {
+    res.status(400).json({ error: 'Image URL required' });
+    return;
+  }
+
+  // Check if caching is enabled
+  const isCacheEnabled = await imageCacheService.isEnabled();
+
+  // Additional security: Ensure URL is from iCloud domains
+  try {
+    const urlObj = new URL(url);
+    const allowedDomains = ['cvws.icloud-content.com', 'cvws.photos.apple.com'];
+    if (!allowedDomains.some(domain => urlObj.hostname.endsWith(domain))) {
+      Logger.warn('❌ Image proxy rejected - invalid domain', {
+        token: token.substring(0, 3) + '...',
+        domain: urlObj.hostname,
+        requestedUrl: url.substring(0, 50) + '...'
+      });
+      res.status(403).json({ error: 'Invalid image domain' });
+      return;
+    }
+  } catch (error) {
+    Logger.warn('❌ Image proxy rejected - invalid URL format', {
+      token: token.substring(0, 3) + '...',
+      requestedUrl: url.substring(0, 50) + '...'
+    });
+    res.status(400).json({ error: 'Invalid URL format' });
+    return;
+  }
+
+  try {
+    Logger.info('🖼️ Image proxy request', {
+      token: token.substring(0, 3) + '...',
+      imageUrl: url.substring(0, 50) + '...',
+      cacheEnabled: isCacheEnabled,
+      userAgent: req.get('User-Agent'),
+      referer: req.get('Referer')
+    });
+
+    // Security check: Verify the requested URL belongs to this album
+    const cachedData = cacheService.getAlbumData(token);
+    if (!cachedData) {
+      Logger.warn('❌ Image proxy rejected - no cached album data', {
+        token: token.substring(0, 3) + '...',
+        requestedUrl: url.substring(0, 50) + '...'
+      });
+      res.status(404).json({ error: 'Album not found or not loaded' });
+      return;
+    }
+
+    // Check if the requested URL matches any image URL in the album
+    const isValidImageUrl = cachedData.photos.some(photo => {
+      // Check main image URL
+      if (photo.url === url) return true;
+
+      // Check derivative URLs
+      if (photo.derivatives) {
+        return Object.values(photo.derivatives).some(derivative =>
+          derivative.url === url
+        );
+      }
+
+      return false;
+    });
+
+    if (!isValidImageUrl) {
+      Logger.warn('❌ Image proxy rejected - URL not in album', {
+        token: token.substring(0, 3) + '...',
+        requestedUrl: url.substring(0, 50) + '...',
+        albumPhotoCount: cachedData.photos.length
+      });
+      res.status(403).json({ error: 'Image URL not authorized for this album' });
+      return;
+    }
+
+    let imageBuffer: Buffer | null = null;
+    let fromCache = false;
+
+    // Step 1: Try to serve from cache first (if caching is enabled)
+    if (isCacheEnabled) {
+      const isCached = await imageCacheService.isCached(url);
+      if (isCached) {
+        imageBuffer = await imageCacheService.getCachedImage(url);
+        if (imageBuffer) {
+          fromCache = true;
+          Logger.debug('💾 Serving image from disk cache', {
+            token: token.substring(0, 3) + '...',
+            imageUrl: url.substring(0, 50) + '...',
+            sizeKB: Math.round(imageBuffer.length / 1024)
+          });
+        }
+      }
+    }
+
+    // Step 2: If not in cache, fetch from iCloud
+    if (!imageBuffer) {
+      Logger.debug('🌐 Fetching image from iCloud', {
+        token: token.substring(0, 3) + '...',
+        imageUrl: url.substring(0, 50) + '...',
+        reason: isCacheEnabled ? 'not_in_cache' : 'cache_disabled'
+      });
+
+      const response = await fetch(url);
+
+      if (!response.ok) {
+        Logger.warn('❌ Image fetch failed', {
+          token: token.substring(0, 3) + '...',
+          status: response.status,
+          statusText: response.statusText
+        });
+        res.status(response.status).json({ error: 'Failed to fetch image' });
+        return;
+      }
+
+      imageBuffer = Buffer.from(await response.arrayBuffer());
+
+      // Step 3: Cache the image for future requests (if caching is enabled)
+      if (isCacheEnabled && imageBuffer) {
+        imageCacheService.cacheImage(url, imageBuffer).catch((error: any) => {
+          Logger.warn('⚠️ Failed to cache image (non-blocking)', {
+            token: token.substring(0, 3) + '...',
+            error: error.message
+          });
+        });
+      }
+    }
+
+    // Step 4: Serve the image
+    if (!imageBuffer) {
+      Logger.error('❌ No image buffer available', {
+        token: token.substring(0, 3) + '...',
+        imageUrl: url.substring(0, 50) + '...'
+      });
+      res.status(500).json({ error: 'Failed to retrieve image' });
+      return;
+    }
+
+    // Set appropriate headers
+    res.set('Content-Type', 'image/jpeg');
+    res.set('Cache-Control', 'public, max-age=86400'); // Cache for 24 hours
+    res.set('Content-Length', imageBuffer.length.toString());
+
+    // Add custom header to indicate cache status
+    res.set('X-Cache-Status', fromCache ? 'HIT' : 'MISS');
+
+    res.send(imageBuffer);
+
+    Logger.info('✅ Image served successfully', {
+      token: token.substring(0, 3) + '...',
+      sizeKB: Math.round(imageBuffer.length / 1024),
+      fromCache,
+      cacheStatus: fromCache ? 'HIT' : 'MISS'
+    });
+
+  } catch (error: any) {
+    Logger.error('❌ Image proxy error', {
+      token: token.substring(0, 3) + '...',
+      error: error.message,
+      url: url.substring(0, 50) + '...'
+    });
+    res.status(500).json({ error: 'Internal server error' });
+  }
+}));
+
+// Fast initial load with cached images
+router.get('/album/:token/cached-images', validateAlbumToken, asyncHandler(async (req: Request, res: Response): Promise<void> => {
+  const { token } = req.params;
+  const { count } = req.query;
+
+  if (!token) {
+    res.status(404).json({ error: 'Not found' });
+    return;
+  }
+
+  try {
+    const startTime = Date.now();
+    const requestedCount = count ? parseInt(count as string, 10) : 40;
+    const maxCount = Math.max(1, Math.min(requestedCount, 100)); // Limit between 1-100
+
+    Logger.info('🚀 Fast initial load request', {
+      token: token.substring(0, 3) + '...',
+      requestedCount: maxCount,
+      requestTime: new Date().toISOString()
+    });
+
+    // Check if caching is enabled
+    const isCacheEnabled = await imageCacheService.isEnabled();
+    if (!isCacheEnabled) {
+      Logger.info('⚠️ Image cache disabled, falling back to regular images endpoint', {
+        token: token.substring(0, 3) + '...'
+      });
+      // Redirect to regular images endpoint
+      res.redirect(`/api/album/${token}/images?limit=${maxCount}&shuffle=true`);
+      return;
+    }
+
+    // Get random cached images
+    const cachedImagePaths = await imageCacheService.getRandomCachedImages(maxCount);
+
+    if (cachedImagePaths.length === 0) {
+      Logger.info('📭 No cached images available, falling back to regular images endpoint', {
+        token: token.substring(0, 3) + '...'
+      });
+      // Redirect to regular images endpoint
+      res.redirect(`/api/album/${token}/images?limit=${maxCount}&shuffle=true`);
+      return;
+    }
+
+    // Get cache stats for logging
+    const cacheStats = await imageCacheService.getCacheStats();
+
+    // Create response with cached image URLs
+    const cachedImages = cachedImagePaths.map((filePath, index) => {
+      const filename = filePath.split('/').pop() || '';
+      return {
+        id: `cached_${index}_${filename.replace('.jpg', '')}`,
+        url: `/api/album/${token}/cached-image/${filename}`,
+        thumbnailUrl: `/api/album/${token}/cached-image/${filename}`,
+        caption: 'Fast loading from cache',
+        dateCreated: null,
+        batchNotes: null,
+        cached: true
+      };
+    });
+
+    const responseDuration = Date.now() - startTime;
+
+    res.json({
+      images: cachedImages,
+      metadata: {
+        albumName: 'Cached Preview',
+        totalImages: cacheStats.totalFiles,
+        returnedImages: cachedImages.length,
+        lastSynced: new Date(),
+        cached: true,
+        fastLoad: true,
+        cacheStats: {
+          totalCachedImages: cacheStats.totalFiles,
+          totalCacheSizeGB: Math.round(cacheStats.totalSizeGB * 100) / 100
+        }
+      }
+    });
+
+    Logger.info('⚡ Fast initial load served successfully', {
+      token: token.substring(0, 3) + '...',
+      servedCount: cachedImages.length,
+      availableCount: cacheStats.totalFiles,
+      cacheSize: `${Math.round(cacheStats.totalSizeGB * 100) / 100}GB`,
+      responseDuration: `${responseDuration}ms`,
+      performance: 'fast_cached_load'
+    });
+
+  } catch (error: any) {
+    Logger.error('❌ Fast initial load failed', {
+      token: token.substring(0, 3) + '...',
+      error: error.message
+    });
+    res.status(500).json({ error: 'Failed to load cached images' });
+  }
+}));
+
+// Serve individual cached images by filename
+router.get('/album/:token/cached-image/:filename', validateAlbumToken, asyncHandler(async (req: Request, res: Response): Promise<void> => {
+  const { token, filename } = req.params;
+
+  if (!token || !filename) {
+    res.status(404).json({ error: 'Not found' });
+    return;
+  }
+
+  // Validate filename format (security check)
+  if (!/^[a-f0-9]{64}\.jpg$/.test(filename)) {
+    Logger.warn('❌ Invalid cached image filename format', {
+      token: token.substring(0, 3) + '...',
+      filename
+    });
+    res.status(400).json({ error: 'Invalid filename format' });
+    return;
+  }
+
+  try {
+    // Check if caching is enabled
+    const isCacheEnabled = await imageCacheService.isEnabled();
+    if (!isCacheEnabled) {
+      res.status(503).json({ error: 'Image cache disabled' });
+      return;
+    }
+
+    // Generate the cache path from filename
+    const cachePath = imageCacheService.getCachePath('dummy'); // Get directory
+    const cacheDir = cachePath.substring(0, cachePath.lastIndexOf('/'));
+    const fullPath = `${cacheDir}/${filename}`;
+
+    // Read the cached image
+    const fs = require('fs').promises;
+    let imageBuffer: Buffer;
+
+    try {
+      imageBuffer = await fs.readFile(fullPath);
+    } catch (error: any) {
+      Logger.warn('❌ Cached image not found', {
+        token: token.substring(0, 3) + '...',
+        filename,
+        error: error.message
+      });
+      res.status(404).json({ error: 'Cached image not found' });
+      return;
+    }
+
+    // Set appropriate headers
+    res.set('Content-Type', 'image/jpeg');
+    res.set('Cache-Control', 'public, max-age=86400'); // Cache for 24 hours
+    res.set('Content-Length', imageBuffer.length.toString());
+    res.set('X-Cache-Status', 'HIT');
+
+    res.send(imageBuffer);
+
+    Logger.debug('💾 Cached image served', {
+      token: token.substring(0, 3) + '...',
+      filename,
+      sizeKB: Math.round(imageBuffer.length / 1024)
+    });
+
+  } catch (error: any) {
+    Logger.error('❌ Cached image serving error', {
+      token: token.substring(0, 3) + '...',
+      filename,
+      error: error.message
+    });
+    res.status(500).json({ error: 'Internal server error' });
+  }
+}));
 
 export default router;

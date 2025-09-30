@@ -185,7 +185,6 @@ body {
     transition: opacity 0.3s ease;
 }
 
-.slideshow-container:hover .controls,
 .controls.visible {
     opacity: 1;
 }
@@ -300,9 +299,22 @@ body {
 }
 
 .album-name {
+    display: none; /* Hide album title as requested */
+}
+
+.photo-caption {
     font-size: 16px;
     font-weight: 500;
-    margin-bottom: 5px;
+    margin-bottom: 8px;
+    color: #fff;
+}
+
+.batch-notes {
+    font-size: 14px;
+    font-weight: 400;
+    margin-bottom: 8px;
+    color: #ccc;
+    font-style: italic;
 }
 
 .photo-counter {
