@@ -19,9 +19,11 @@ A TypeScript Node.js web service that creates a digital photo frame slideshow fr
 - **Keyboard shortcuts** (arrows, space, F for fullscreen)
 
 ### 🔄 Data Management
-- **Immediate UI loading** - No waiting for iCloud data to see the interface
-- **Progressive loading** - Start slideshow with first batch, load more in background
-- **Smart caching** with TTL and graceful fallbacks
+- **Ultra-fast loading** - Instant slideshow start from disk cache (<50ms)
+- **Three-tier caching** - Disk cache → Memory cache → iCloud fetch
+- **Album-specific cache directories** for security and organization
+- **Background refresh** - Display cached images, refresh in background
+- **Smart cache invalidation** with size limits and LRU cleanup
 - **Automatic refresh** every 30 minutes (configurable: 5-1440 minutes)
 - **Manual refresh** endpoint for immediate updates
 - **Image randomization** with deterministic or true random modes
@@ -93,8 +95,13 @@ http://localhost:3000/album/B0z5qAGN1JIFd3y?interval=30&clock=true&weather=true&
 PORT=3000
 NODE_ENV=development
 
-# Caching
+# Memory Caching
 CACHE_TTL_MINUTES=60
+
+# Disk Image Caching
+IMAGE_CACHE_ENABLED=true
+IMAGE_CACHE_DIR=./cache/images
+IMAGE_CACHE_MAX_SIZE_GB=5
 
 # Weather (Optional)
 WEATHER_API_KEY=your_openweathermap_api_key
@@ -123,7 +130,8 @@ ALLOWED_IPS=127.0.0.1,::1
 
 ### Album API
 - `GET /api/album/:token/metadata` - Get quick album info (cached or loading state)
-- `GET /api/album/:token/images` - Get paginated album images (supports ?limit=20&offset=0)
+- `GET /api/album/:token/images` - Get album images (disk cache → memory → iCloud)
+- `GET /api/album/:token/image/:filename` - Serve cached image by filename
 - `GET /api/album/:token/weather` - Get weather data
 - `POST /api/album/:token/refresh` - Force album refresh
 
@@ -132,17 +140,43 @@ ALLOWED_IPS=127.0.0.1,::1
 
 ## Performance Features
 
-### ⚡ Instant Loading
-- **Immediate UI Response** - Slideshow interface loads instantly without waiting for iCloud
-- **Progressive Data Loading** - Images load in the background while you see the interface
-- **Smart Loading States** - Informative progress messages during iCloud data fetching
+### ⚡ Three-Tier Caching Architecture
+
+**Tier 1: Disk Cache (Fastest - <50ms)**
+- Album-specific directories: `cache/images/{album_hash}/`
+- Images cached with SHA-256 filenames for content addressing
+- Metadata and cache mappings stored per album
+- Immutable browser caching (1 year) for cached images
+- Zero wait time for repeat visits
+
+**Tier 2: Memory Cache (Fast - <100ms)**
+- In-memory album data cache (TTL: 60 minutes)
+- Automatic fallback if disk cache unavailable
+- Serves images when disk cache is rebuilding
+
+**Tier 3: iCloud Fetch (Slow - seconds to minutes)**
+- Direct API fetch when no cache available
+- Automatically caches to disk and memory for future requests
+- Progressive loading for large albums
 
 ### 🔄 Optimized Data Flow
-1. **UI First** - Interface appears immediately when visiting `/album/token`
-2. **Metadata Quick** - Basic album info loads first
-3. **Batch Loading** - Images load in chunks of 20 for faster initial display
-4. **Background Loading** - Remaining images load while slideshow starts
-5. **Cache Warmth** - Subsequent visits are instant thanks to intelligent caching
+1. **First Visit to Album:**
+   - Fetch from iCloud (slow, but only once)
+   - Cache to disk and memory
+   - Serve slideshow
+
+2. **Subsequent Visits:**
+   - Serve from disk cache instantly (<50ms)
+   - Display slideshow immediately
+   - Backend signals: `needsBackgroundRefresh: true`
+   - Frontend triggers background metadata refresh
+   - Fresh data cached for next visit
+
+3. **Cache Benefits:**
+   - First load: Normal iCloud speed (cached)
+   - Repeat loads: Instant from disk
+   - Background refresh: Fresh data without waiting
+   - Offline resilience: Last cached version available
 
 ### 📊 Large Album Support
 - **Pagination** - Handles albums with 1000+ photos efficiently

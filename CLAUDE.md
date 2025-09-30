@@ -74,12 +74,22 @@ Build a TypeScript Node.js web service that creates a digital photo frame slides
 GET /                               # Landing page with instructions
 GET /album/:token                   # Serve slideshow HTML interface (immediate response)
 GET /api/album/:token/metadata      # Get quick album metadata (cached or loading state)
-GET /api/album/:token/images        # Get paginated album images JSON (supports limit/offset)
+GET /api/album/:token/images        # Get paginated album images (disk cache -> memory cache -> iCloud)
+                                    # Returns: { images[], metadata: { servedFromDiskCache, needsBackgroundRefresh }}
+GET /api/album/:token/image/:filename  # Serve cached image by filename (ultra-fast, immutable)
 GET /api/album/:token/weather       # Get weather overlay data (optional)
 GET /api/health                     # Health check endpoint
 POST /api/album/:token/refresh      # Force manual album refresh
 GET /api/cache/stats                # Cache statistics (admin)
 ```
+
+**Image Serving Flow:**
+1. Frontend requests `/api/album/:token/images`
+2. Backend checks disk cache first (album-specific directory)
+3. If cached: Return images instantly with filenames like `/api/album/:token/image/abc123...def.jpg`
+4. Frontend receives `needsBackgroundRefresh: true` flag
+5. Frontend displays images immediately and triggers background metadata refresh
+6. Fresh data cached for next visit
 
 ### 4. Data Models (TypeScript Interfaces)
 ```
@@ -136,10 +146,36 @@ const shuffleArray = <T>(array: T[]): T[] => {
 ```
 
 ### 6. Caching Strategy
+**Three-Tier Caching System for Ultra-Fast Loading:**
+
+**Tier 1: Disk Cache (Fastest - <50ms)**
+- Album-specific subdirectories: `cache/images/{album_hash}/`
+- Album tokens hashed to 16-character directory names (SHA-256)
+- Images cached as SHA-256 filename hashes (64 chars + .jpg)
+- Metadata cached to disk: `metadata.json` per album
+- Cache mapping file: `cache-mapping.json` (imageId -> filename lookup)
+- Immutable browser caching (1 year) with content-addressed filenames
+- Served via `/api/album/:token/image/:filename` endpoint
+
+**Tier 2: Memory Cache (Fast - <100ms)**
 - In-memory cache for album data (TTL: 60 minutes default)
-- Cache invalidation on manual refresh
+- Automatic fallback if disk cache unavailable
 - Cache key: album token
-- Graceful fallback to last cached data if iCloud fetch fails
+
+**Tier 3: iCloud Fetch (Slow - seconds to minutes)**
+- Direct fetch from iCloud API when no cache available
+- Automatically caches to disk and memory for future requests
+
+**Cache Priority Flow:**
+1. Check Disk Cache → Serve instantly if available (with `needsBackgroundRefresh: true`)
+2. Check Memory Cache → Serve quickly if available
+3. Fetch from iCloud → Cache to disk and memory, then serve
+
+**Cache Benefits:**
+- First visit: Slow iCloud fetch (cached for future)
+- Subsequent visits: Instant disk cache serving
+- Frontend triggers background refresh for fresh data
+- Zero wait time for cached albums
 
 ### 7. Frontend Slideshow Interface
 **Features**:
@@ -193,7 +229,10 @@ PORT: number                        # Server port (default: 3000)
 NODE_ENV: string                    # development | production
 
 // Optional configuration
-CACHE_TTL_MINUTES: number          # Cache expiration (default: 60)
+CACHE_TTL_MINUTES: number          # Memory cache expiration (default: 60)
+IMAGE_CACHE_ENABLED: boolean       # Enable disk image caching (default: true)
+IMAGE_CACHE_DIR: string            # Cache directory path (default: ./cache/images)
+IMAGE_CACHE_MAX_SIZE_GB: number    # Max cache size in GB (default: 5)
 WEATHER_API_KEY: string            # Optional weather service key
 REQUIRE_BASIC_AUTH: boolean        # Enable HTTP basic auth
 BASIC_AUTH_USER: string            # Basic auth username
