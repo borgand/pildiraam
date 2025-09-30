@@ -14,12 +14,10 @@ interface CacheStats {
 class ImageCacheService {
   private cacheDirectory: string;
   private maxSizeGB: number;
-  private initialLoadCount: number;
 
   constructor() {
     this.cacheDirectory = config.imageCache.directory;
     this.maxSizeGB = config.imageCache.maxSizeGB;
-    this.initialLoadCount = config.imageCache.initialLoadCount;
     this.ensureCacheDirectory();
   }
 
@@ -40,17 +38,47 @@ class ImageCacheService {
     }
   }
 
+  private getAlbumHash(albumToken: string): string {
+    return crypto.createHash('sha256').update(albumToken).digest('hex').substring(0, 16);
+  }
+
+  private getAlbumCacheDirectory(albumToken: string): string {
+    const albumHash = this.getAlbumHash(albumToken);
+    return path.join(this.cacheDirectory, albumHash);
+  }
+
+  private ensureAlbumCacheDirectory(albumToken: string): void {
+    const albumDir = this.getAlbumCacheDirectory(albumToken);
+    try {
+      if (!fs.existsSync(albumDir)) {
+        fs.mkdirSync(albumDir, { recursive: true });
+        Logger.debug('📁 Created album cache directory', {
+          albumToken: albumToken.substring(0, 3) + '...',
+          albumHash: this.getAlbumHash(albumToken),
+          directory: albumDir
+        });
+      }
+    } catch (error: any) {
+      Logger.error('❌ Failed to create album cache directory', {
+        albumToken: albumToken.substring(0, 3) + '...',
+        directory: albumDir,
+        error: error.message
+      });
+    }
+  }
+
   generateCacheKey(url: string): string {
     return crypto.createHash('sha256').update(url).digest('hex') + '.jpg';
   }
 
-  getCachePath(url: string): string {
+  getCachePath(url: string, albumToken: string): string {
     const filename = this.generateCacheKey(url);
-    return path.join(this.cacheDirectory, filename);
+    const albumDir = this.getAlbumCacheDirectory(albumToken);
+    return path.join(albumDir, filename);
   }
 
-  async isCached(url: string): Promise<boolean> {
-    const cachePath = this.getCachePath(url);
+  async isCached(url: string, albumToken: string): Promise<boolean> {
+    const cachePath = this.getCachePath(url, albumToken);
     try {
       await fsPromises.access(cachePath);
       return true;
@@ -59,11 +87,12 @@ class ImageCacheService {
     }
   }
 
-  async getCachedImage(url: string): Promise<Buffer | null> {
-    const cachePath = this.getCachePath(url);
+  async getCachedImage(url: string, albumToken: string): Promise<Buffer | null> {
+    const cachePath = this.getCachePath(url, albumToken);
     try {
       const buffer = await fsPromises.readFile(cachePath);
       Logger.debug('📖 Served image from cache', {
+        albumToken: albumToken.substring(0, 3) + '...',
         url: url.substring(0, 50) + '...',
         cachePath: path.basename(cachePath),
         sizeKB: Math.round(buffer.length / 1024)
@@ -71,6 +100,7 @@ class ImageCacheService {
       return buffer;
     } catch (error: any) {
       Logger.warn('⚠️ Failed to read cached image', {
+        albumToken: albumToken.substring(0, 3) + '...',
         url: url.substring(0, 50) + '...',
         cachePath,
         error: error.message
@@ -79,8 +109,9 @@ class ImageCacheService {
     }
   }
 
-  async cacheImage(url: string, imageBuffer: Buffer): Promise<boolean> {
-    const cachePath = this.getCachePath(url);
+  async cacheImage(url: string, albumToken: string, imageBuffer: Buffer): Promise<boolean> {
+    this.ensureAlbumCacheDirectory(albumToken);
+    const cachePath = this.getCachePath(url, albumToken);
 
     try {
       // Check cache size before adding new image
@@ -97,7 +128,8 @@ class ImageCacheService {
       }
 
       await fsPromises.writeFile(cachePath, imageBuffer);
-      Logger.info('💾 Cached image successfully', {
+      Logger.debug('💾 Cached image successfully', {
+        albumToken: albumToken.substring(0, 3) + '...',
         url: url.substring(0, 50) + '...',
         cachePath: path.basename(cachePath),
         sizeKB: Math.round(imageBuffer.length / 1024)
@@ -105,6 +137,7 @@ class ImageCacheService {
       return true;
     } catch (error: any) {
       Logger.error('❌ Failed to cache image', {
+        albumToken: albumToken.substring(0, 3) + '...',
         url: url.substring(0, 50) + '...',
         cachePath,
         error: error.message
@@ -113,21 +146,55 @@ class ImageCacheService {
     }
   }
 
-  async getCacheStats(): Promise<CacheStats> {
+  async getCacheStats(albumToken?: string): Promise<CacheStats> {
     try {
-      const files = await fsPromises.readdir(this.cacheDirectory);
       let totalSizeBytes = 0;
       let totalFiles = 0;
 
-      for (const file of files) {
-        if (file.endsWith('.jpg')) {
-          const filePath = path.join(this.cacheDirectory, file);
+      if (albumToken) {
+        // Get stats for specific album
+        const albumDir = this.getAlbumCacheDirectory(albumToken);
+        if (!fs.existsSync(albumDir)) {
+          return { totalFiles: 0, totalSizeBytes: 0, totalSizeGB: 0 };
+        }
+
+        const files = await fsPromises.readdir(albumDir);
+        for (const file of files) {
+          if (file.endsWith('.jpg')) {
+            const filePath = path.join(albumDir, file);
+            try {
+              const stats = await fsPromises.stat(filePath);
+              totalSizeBytes += stats.size;
+              totalFiles++;
+            } catch {
+              // Skip files that can't be accessed
+            }
+          }
+        }
+      } else {
+        // Get stats for all albums
+        const albumDirs = await fsPromises.readdir(this.cacheDirectory);
+        for (const albumDir of albumDirs) {
+          const albumPath = path.join(this.cacheDirectory, albumDir);
           try {
-            const stats = await fsPromises.stat(filePath);
-            totalSizeBytes += stats.size;
-            totalFiles++;
+            const stat = await fsPromises.stat(albumPath);
+            if (stat.isDirectory()) {
+              const files = await fsPromises.readdir(albumPath);
+              for (const file of files) {
+                if (file.endsWith('.jpg')) {
+                  const filePath = path.join(albumPath, file);
+                  try {
+                    const stats = await fsPromises.stat(filePath);
+                    totalSizeBytes += stats.size;
+                    totalFiles++;
+                  } catch {
+                    // Skip files that can't be accessed
+                  }
+                }
+              }
+            }
           } catch {
-            // Skip files that can't be accessed
+            // Skip directories that can't be accessed
           }
         }
       }
@@ -140,15 +207,21 @@ class ImageCacheService {
     } catch (error: any) {
       Logger.error('❌ Failed to get cache stats', {
         directory: this.cacheDirectory,
+        albumToken: albumToken ? albumToken.substring(0, 3) + '...' : 'all',
         error: error.message
       });
       return { totalFiles: 0, totalSizeBytes: 0, totalSizeGB: 0 };
     }
   }
 
-  async getRandomCachedImages(count: number): Promise<string[]> {
+  async getRandomCachedImages(albumToken: string, count: number): Promise<string[]> {
     try {
-      const files = await fsPromises.readdir(this.cacheDirectory);
+      const albumDir = this.getAlbumCacheDirectory(albumToken);
+      if (!fs.existsSync(albumDir)) {
+        return [];
+      }
+
+      const files = await fsPromises.readdir(albumDir);
       const imageFiles = files.filter(file => file.endsWith('.jpg'));
 
       if (imageFiles.length === 0) {
@@ -160,41 +233,63 @@ class ImageCacheService {
       const selected = shuffled.slice(0, Math.min(count, imageFiles.length));
 
       Logger.info('🎲 Selected random cached images for fast loading', {
+        albumToken: albumToken.substring(0, 3) + '...',
         requestedCount: count,
         availableCount: imageFiles.length,
         selectedCount: selected.length
       });
 
-      return selected.map(filename => path.join(this.cacheDirectory, filename));
+      return selected.map(filename => path.join(albumDir, filename));
     } catch (error: any) {
       Logger.error('❌ Failed to get random cached images', {
-        directory: this.cacheDirectory,
+        albumToken: albumToken.substring(0, 3) + '...',
         error: error.message
       });
       return [];
     }
   }
 
+  async hasAlbumCache(albumToken: string): Promise<boolean> {
+    const albumDir = this.getAlbumCacheDirectory(albumToken);
+    if (!fs.existsSync(albumDir)) {
+      return false;
+    }
+    const stats = await this.getCacheStats(albumToken);
+    return stats.totalFiles > 0;
+  }
+
   private async cleanupOldFiles(): Promise<void> {
     try {
-      const files = await fsPromises.readdir(this.cacheDirectory);
+      const albumDirs = await fsPromises.readdir(this.cacheDirectory);
       const imageFiles = [];
 
-      // Get file stats for all cached images
-      for (const file of files) {
-        if (file.endsWith('.jpg')) {
-          const filePath = path.join(this.cacheDirectory, file);
-          try {
-            const stats = await fsPromises.stat(filePath);
-            imageFiles.push({
-              path: filePath,
-              filename: file,
-              mtime: stats.mtime,
-              size: stats.size
-            });
-          } catch {
-            // Skip files that can't be accessed
+      // Get file stats for all cached images across all albums
+      for (const albumDir of albumDirs) {
+        const albumPath = path.join(this.cacheDirectory, albumDir);
+        try {
+          const stat = await fsPromises.stat(albumPath);
+          if (stat.isDirectory()) {
+            const files = await fsPromises.readdir(albumPath);
+            for (const file of files) {
+              if (file.endsWith('.jpg')) {
+                const filePath = path.join(albumPath, file);
+                try {
+                  const stats = await fsPromises.stat(filePath);
+                  imageFiles.push({
+                    path: filePath,
+                    filename: file,
+                    albumDir,
+                    mtime: stats.mtime,
+                    size: stats.size
+                  });
+                } catch {
+                  // Skip files that can't be accessed
+                }
+              }
+            }
           }
+        } catch {
+          // Skip directories that can't be accessed
         }
       }
 
@@ -206,16 +301,20 @@ class ImageCacheService {
       let removedSize = 0;
 
       for (let i = 0; i < filesToRemove && i < imageFiles.length; i++) {
+        const fileInfo = imageFiles[i];
+        if (!fileInfo) continue;
+
         try {
-          await fsPromises.unlink(imageFiles[i].path);
-          removedSize += imageFiles[i].size;
+          await fsPromises.unlink(fileInfo.path);
+          removedSize += fileInfo.size;
           Logger.debug('🗑️ Removed old cached image', {
-            filename: imageFiles[i].filename,
-            sizeKB: Math.round(imageFiles[i].size / 1024)
+            albumDir: fileInfo.albumDir,
+            filename: fileInfo.filename,
+            sizeKB: Math.round(fileInfo.size / 1024)
           });
         } catch (error: any) {
           Logger.warn('⚠️ Failed to remove old cached image', {
-            filename: imageFiles[i].filename,
+            filename: fileInfo.filename,
             error: error.message
           });
         }
@@ -231,6 +330,49 @@ class ImageCacheService {
         directory: this.cacheDirectory,
         error: error.message
       });
+    }
+  }
+
+  async cacheMetadata(albumToken: string, metadata: any): Promise<boolean> {
+    try {
+      this.ensureAlbumCacheDirectory(albumToken);
+      const albumDir = this.getAlbumCacheDirectory(albumToken);
+      const metadataPath = path.join(albumDir, 'metadata.json');
+
+      await fsPromises.writeFile(metadataPath, JSON.stringify(metadata, null, 2));
+      Logger.debug('💾 Cached metadata successfully', {
+        albumToken: albumToken.substring(0, 3) + '...',
+        photoCount: metadata.photos?.length || 0
+      });
+      return true;
+    } catch (error: any) {
+      Logger.error('❌ Failed to cache metadata', {
+        albumToken: albumToken.substring(0, 3) + '...',
+        error: error.message
+      });
+      return false;
+    }
+  }
+
+  async getCachedMetadata(albumToken: string): Promise<any | null> {
+    try {
+      const albumDir = this.getAlbumCacheDirectory(albumToken);
+      const metadataPath = path.join(albumDir, 'metadata.json');
+
+      const data = await fsPromises.readFile(metadataPath, 'utf-8');
+      const metadata = JSON.parse(data);
+
+      Logger.debug('📖 Served metadata from cache', {
+        albumToken: albumToken.substring(0, 3) + '...',
+        photoCount: metadata.photos?.length || 0
+      });
+      return metadata;
+    } catch (error: any) {
+      Logger.debug('⚠️ No cached metadata found', {
+        albumToken: albumToken.substring(0, 3) + '...',
+        error: error.message
+      });
+      return null;
     }
   }
 

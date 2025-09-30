@@ -12,6 +12,7 @@ pids
 
 # image cache
 cache/images
+cache/**/metadata.json
 
 # Coverage directory used by tools like istanbul
 coverage/

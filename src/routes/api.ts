@@ -233,6 +233,14 @@ router.get('/album/:token/images', validateAlbumToken, asyncHandler(async (req: 
       }
     });
 
+    // Cache the metadata to disk for fast future access
+    imageCacheService.cacheMetadata(token, albumData).catch((error: any) => {
+      Logger.warn('⚠️ Failed to cache metadata (non-blocking)', {
+        token: token.substring(0, 3) + '...',
+        error: error.message
+      });
+    });
+
     const totalResponseDuration = Date.now() - requestStartTime;
     Logger.info('🐌 Images served from iCloud (slow path)', {
       token: token.substring(0, 3) + '...',
@@ -553,9 +561,9 @@ router.get('/album/:token/image-proxy', validateAlbumToken, asyncHandler(async (
 
     // Step 1: Try to serve from cache first (if caching is enabled)
     if (isCacheEnabled) {
-      const isCached = await imageCacheService.isCached(url);
+      const isCached = await imageCacheService.isCached(url, token);
       if (isCached) {
-        imageBuffer = await imageCacheService.getCachedImage(url);
+        imageBuffer = await imageCacheService.getCachedImage(url, token);
         if (imageBuffer) {
           fromCache = true;
           Logger.debug('💾 Serving image from disk cache', {
@@ -591,7 +599,7 @@ router.get('/album/:token/image-proxy', validateAlbumToken, asyncHandler(async (
 
       // Step 3: Cache the image for future requests (if caching is enabled)
       if (isCacheEnabled && imageBuffer) {
-        imageCacheService.cacheImage(url, imageBuffer).catch((error: any) => {
+        imageCacheService.cacheImage(url, token, imageBuffer).catch((error: any) => {
           Logger.warn('⚠️ Failed to cache image (non-blocking)', {
             token: token.substring(0, 3) + '...',
             error: error.message
@@ -669,11 +677,10 @@ router.get('/album/:token/cached-images', validateAlbumToken, asyncHandler(async
       return;
     }
 
-    // Get random cached images
-    const cachedImagePaths = await imageCacheService.getRandomCachedImages(maxCount);
-
-    if (cachedImagePaths.length === 0) {
-      Logger.info('📭 No cached images available, falling back to regular images endpoint', {
+    // Check if this album has cached images
+    const hasCache = await imageCacheService.hasAlbumCache(token);
+    if (!hasCache) {
+      Logger.info('📭 No cached images for this album, falling back to regular images endpoint', {
         token: token.substring(0, 3) + '...'
       });
       // Redirect to regular images endpoint
@@ -681,8 +688,23 @@ router.get('/album/:token/cached-images', validateAlbumToken, asyncHandler(async
       return;
     }
 
-    // Get cache stats for logging
-    const cacheStats = await imageCacheService.getCacheStats();
+    // Get random cached images for this specific album
+    const cachedImagePaths = await imageCacheService.getRandomCachedImages(token, maxCount);
+
+    if (cachedImagePaths.length === 0) {
+      Logger.info('📭 No cached images available for this album, falling back to regular images endpoint', {
+        token: token.substring(0, 3) + '...'
+      });
+      // Redirect to regular images endpoint
+      res.redirect(`/api/album/${token}/images?limit=${maxCount}&shuffle=true`);
+      return;
+    }
+
+    // Try to get cached metadata
+    const cachedMetadata = await imageCacheService.getCachedMetadata(token);
+
+    // Get cache stats for this album
+    const cacheStats = await imageCacheService.getCacheStats(token);
 
     // Create response with cached image URLs
     const cachedImages = cachedImagePaths.map((filePath, index) => {
@@ -703,12 +725,13 @@ router.get('/album/:token/cached-images', validateAlbumToken, asyncHandler(async
     res.json({
       images: cachedImages,
       metadata: {
-        albumName: 'Cached Preview',
+        albumName: cachedMetadata?.metadata?.streamName || 'Cached Preview',
         totalImages: cacheStats.totalFiles,
         returnedImages: cachedImages.length,
-        lastSynced: new Date(),
+        lastSynced: cachedMetadata?.lastSynced || new Date(),
         cached: true,
         fastLoad: true,
+        needsMetadataRefresh: true, // Signal frontend to refresh metadata
         cacheStats: {
           totalCachedImages: cacheStats.totalFiles,
           totalCacheSizeGB: Math.round(cacheStats.totalSizeGB * 100) / 100
@@ -761,10 +784,10 @@ router.get('/album/:token/cached-image/:filename', validateAlbumToken, asyncHand
       return;
     }
 
-    // Generate the cache path from filename
-    const cachePath = imageCacheService.getCachePath('dummy'); // Get directory
-    const cacheDir = cachePath.substring(0, cachePath.lastIndexOf('/'));
-    const fullPath = `${cacheDir}/${filename}`;
+    // Generate the album-specific cache path
+    const cachePath = imageCacheService.getCachePath('dummy-url', token);
+    const albumCacheDir = cachePath.substring(0, cachePath.lastIndexOf('/'));
+    const fullPath = `${albumCacheDir}/${filename}`;
 
     // Read the cached image
     const fs = require('fs').promises;
