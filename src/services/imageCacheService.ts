@@ -109,9 +109,10 @@ class ImageCacheService {
     }
   }
 
-  async cacheImage(url: string, albumToken: string, imageBuffer: Buffer): Promise<boolean> {
+  async cacheImage(url: string, albumToken: string, imageBuffer: Buffer, imageId: string): Promise<string | null> {
     this.ensureAlbumCacheDirectory(albumToken);
     const cachePath = this.getCachePath(url, albumToken);
+    const cacheFilename = this.generateCacheKey(url);
 
     try {
       // Check cache size before adding new image
@@ -128,21 +129,65 @@ class ImageCacheService {
       }
 
       await fsPromises.writeFile(cachePath, imageBuffer);
+
+      // Store mapping of imageId -> filename for quick lookup
+      await this.saveCacheMapping(albumToken, imageId, cacheFilename, url);
+
       Logger.debug('💾 Cached image successfully', {
         albumToken: albumToken.substring(0, 3) + '...',
-        url: url.substring(0, 50) + '...',
-        cachePath: path.basename(cachePath),
+        imageId,
+        cacheFilename,
         sizeKB: Math.round(imageBuffer.length / 1024)
       });
-      return true;
+      return cacheFilename;
     } catch (error: any) {
       Logger.error('❌ Failed to cache image', {
         albumToken: albumToken.substring(0, 3) + '...',
-        url: url.substring(0, 50) + '...',
-        cachePath,
+        imageId,
         error: error.message
       });
-      return false;
+      return null;
+    }
+  }
+
+  private async saveCacheMapping(albumToken: string, imageId: string, cacheFilename: string, originalUrl: string): Promise<void> {
+    try {
+      const albumDir = this.getAlbumCacheDirectory(albumToken);
+      const mappingPath = path.join(albumDir, 'cache-mapping.json');
+
+      let mapping: Record<string, { filename: string; url: string }> = {};
+
+      // Load existing mapping if it exists
+      try {
+        const data = await fsPromises.readFile(mappingPath, 'utf-8');
+        mapping = JSON.parse(data);
+      } catch {
+        // No existing mapping, start fresh
+      }
+
+      // Add new mapping
+      mapping[imageId] = { filename: cacheFilename, url: originalUrl };
+
+      // Save updated mapping
+      await fsPromises.writeFile(mappingPath, JSON.stringify(mapping, null, 2));
+    } catch (error: any) {
+      Logger.warn('⚠️ Failed to save cache mapping (non-blocking)', {
+        albumToken: albumToken.substring(0, 3) + '...',
+        imageId,
+        error: error.message
+      });
+    }
+  }
+
+  async getCacheMapping(albumToken: string): Promise<Record<string, { filename: string; url: string }>> {
+    try {
+      const albumDir = this.getAlbumCacheDirectory(albumToken);
+      const mappingPath = path.join(albumDir, 'cache-mapping.json');
+
+      const data = await fsPromises.readFile(mappingPath, 'utf-8');
+      return JSON.parse(data);
+    } catch {
+      return {};
     }
   }
 
@@ -256,6 +301,55 @@ class ImageCacheService {
     }
     const stats = await this.getCacheStats(albumToken);
     return stats.totalFiles > 0;
+  }
+
+  async getCachedImagesWithMetadata(albumToken: string, limit?: number): Promise<Array<{
+    id: string;
+    cacheFilename: string;
+    originalUrl: string;
+    cached: boolean;
+    caption?: string;
+    dateCreated?: string;
+    batchNotes?: string | null;
+  }>> {
+    try {
+      const mapping = await this.getCacheMapping(albumToken);
+      const metadata = await this.getCachedMetadata(albumToken);
+
+      if (!metadata || !metadata.photos) {
+        return [];
+      }
+
+      const cachedImages = metadata.photos
+        .filter((photo: any) => mapping[photo.id])
+        .map((photo: any) => {
+          const mappingEntry = mapping[photo.id];
+          if (!mappingEntry) return null;
+
+          return {
+            id: photo.id,
+            cacheFilename: mappingEntry.filename,
+            originalUrl: mappingEntry.url,
+            cached: true,
+            caption: photo.caption,
+            dateCreated: photo.dateCreated,
+            batchNotes: photo.batchNotes
+          };
+        })
+        .filter((img: any) => img !== null);
+
+      if (limit && limit > 0) {
+        return cachedImages.slice(0, limit);
+      }
+
+      return cachedImages;
+    } catch (error: any) {
+      Logger.warn('⚠️ Failed to get cached images with metadata', {
+        albumToken: albumToken.substring(0, 3) + '...',
+        error: error.message
+      });
+      return [];
+    }
   }
 
   private async cleanupOldFiles(): Promise<void> {
