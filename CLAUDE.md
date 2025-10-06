@@ -89,6 +89,7 @@ GET /api/cache/stats                # Cache statistics (admin)
 3. If cached: Return images instantly with filenames like `/api/album/:token/image/abc123...def.jpg`
 4. Frontend receives `needsBackgroundRefresh: true` flag
 5. Frontend displays images immediately and triggers background metadata refresh
+    1. NOTE: The image is referenced by it's filename on disk, not iCloud URL
 6. Fresh data cached for next visit
 
 ### 4. Data Models (TypeScript Interfaces)
@@ -148,26 +149,28 @@ const shuffleArray = <T>(array: T[]): T[] => {
 ### 6. Caching Strategy
 **Three-Tier Caching System for Ultra-Fast Loading:**
 
-**Tier 1: Disk Cache (Fastest - <50ms)**
+**Tier 1: Disk Cache (images + metadata)**
 - Album-specific subdirectories: `cache/images/{album_hash}/`
 - Album tokens hashed to 16-character directory names (SHA-256)
 - Images cached as SHA-256 filename hashes (64 chars + .jpg)
 - Metadata cached to disk: `metadata.json` per album
 - Cache mapping file: `cache-mapping.json` (imageId -> filename lookup)
+- Keeps `lastSynced` timestamp in `metadata.json`
+- Keeps `lastAccessed` timestamp in `cache-mapping.json` for image cleanup
 - Immutable browser caching (1 year) with content-addressed filenames
 - Served via `/api/album/:token/image/:filename` endpoint
 
-**Tier 2: Memory Cache (Fast - <100ms)**
+**Tier 2: Memory Cache (only metadata)**
 - In-memory cache for album data (TTL: 60 minutes default)
 - Automatic fallback if disk cache unavailable
 - Cache key: album token
 
-**Tier 3: iCloud Fetch (Slow - seconds to minutes)**
+**Tier 3: iCloud Fetch (Slow - minutes)**
 - Direct fetch from iCloud API when no cache available
 - Automatically caches to disk and memory for future requests
 
 **Cache Priority Flow:**
-1. Check Disk Cache → Serve instantly if available (with `needsBackgroundRefresh: true`)
+1. Check Disk Cache → Serve instantly if available (with `needsBackgroundRefresh: true` if `lastSynced` is older than 1 hour)
 2. Check Memory Cache → Serve quickly if available
 3. Fetch from iCloud → Cache to disk and memory, then serve
 
@@ -176,6 +179,14 @@ const shuffleArray = <T>(array: T[]): T[] => {
 - Subsequent visits: Instant disk cache serving
 - Frontend triggers background refresh for fresh data
 - Zero wait time for cached albums
+
+
+#### 6.1 Cache Cleanup
+
+TODO: Add script/tool for periodic cleanup of old images from cache.
+
+- Periodic cleanup of old images from cache
+- Remove albums and images when `lastAccessed` is older than `CACHE_CLEANUP_INTERVAL_MINUTES`
 
 ### 7. Frontend Slideshow Interface
 **Features**:
@@ -230,6 +241,7 @@ NODE_ENV: string                    # development | production
 
 // Optional configuration
 CACHE_TTL_MINUTES: number          # Memory cache expiration (default: 60)
+CACHE_CLEANUP_INTERVAL_MINUTES: number  # Cache cleanup interval for albums that are not accessed within this interval (default: 1440)
 IMAGE_CACHE_ENABLED: boolean       # Enable disk image caching (default: true)
 IMAGE_CACHE_DIR: string            # Cache directory path (default: ./cache/images)
 IMAGE_CACHE_MAX_SIZE_GB: number    # Max cache size in GB (default: 5)
@@ -248,6 +260,8 @@ ALLOWED_IPS: string                # Comma-separated IP allowlist
 - Request logging for security audit
 
 ### 11. Deployment Requirements
+Aimed at low-cost hosting on cheap cloud providers.
+
 **Containerization**: Docker support for easy deployment
 **Target Platforms**:
 - DigitalOcean Droplets ($4/month)
@@ -257,7 +271,7 @@ ALLOWED_IPS: string                # Comma-separated IP allowlist
 **Resource Requirements**:
 - RAM: 256MB minimum
 - CPU: 0.25 cores minimum
-- Storage: 1GB (mainly for dependencies)
+- Storage: 1GB (mainly for image cache)
 
 ### 12. Development Setup
 ```
