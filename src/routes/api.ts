@@ -207,10 +207,15 @@ router.get('/album/:token/images', validateAlbumToken, asyncHandler(async (req: 
             });
           })
           .catch(err => {
-            Logger.error('❌ Background fetch failed', {
+            Logger.warn('⚠️ Background album fetch failed - will retry on next poll', {
               token: token.substring(0, 3) + '...',
-              error: err.message
+              error: err.message,
+              errorType: err.constructor?.name || 'Error',
+              backgroundFetch: true,
+              willRetry: true
             });
+            // Error is logged but not thrown - server continues running
+            // Frontend will poll again and trigger another fetch attempt
           });
       }
 
@@ -303,10 +308,14 @@ router.get('/album/:token/images', validateAlbumToken, asyncHandler(async (req: 
           });
         })
         .catch(err => {
-          Logger.error('❌ Resumed download failed', {
+          Logger.warn('⚠️ Resumed download failed - will retry on next poll', {
             token: token.substring(0, 3) + '...',
-            error: err.message
+            error: err.message,
+            errorType: err.constructor?.name || 'Error',
+            resumedDownload: true,
+            willRetry: true
           });
+          // Error is logged but not thrown - server continues running
         });
     }
 

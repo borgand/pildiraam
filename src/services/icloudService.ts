@@ -337,7 +337,7 @@ class ICloudService {
 
     } catch (error: any) {
       const totalDuration = Date.now() - startTime;
-      const errorCode = error.status || error.statusCode;
+      const errorCode = error.status || error.statusCode || error.response?.status;
 
       Logger.error('❌ Failed to fetch album from iCloud', {
         token: tokenShort,
@@ -354,13 +354,24 @@ class ICloudService {
       // Set error state in cache
       cacheService.setErrorState(token, error.message, errorCode);
 
+      // ALWAYS check for cached data first - prefer serving stale data over errors
       const cachedData = cacheService.getAlbumData(token);
       if (cachedData) {
-        Logger.warn('Returning stale cached data due to iCloud error', {
-          token: token.substring(0, 3) + '...'
+        Logger.warn('✅ Returning stale cached data due to iCloud error (graceful degradation)', {
+          token: token.substring(0, 3) + '...',
+          cachedPhotoCount: cachedData.photos.length,
+          errorCode,
+          errorMessage: error.message
         });
         return cachedData;
       }
+
+      // Only throw errors if we have NO cached data to fall back on
+      Logger.error('❌ No cached data available, must throw error', {
+        token: tokenShort,
+        errorCode,
+        errorMessage: error.message
+      });
 
       if (error.message && error.message.includes('not found')) {
         throw createError('Album not found', 404);
@@ -369,6 +380,11 @@ class ICloudService {
       // For rate limiting errors, provide more specific message
       if (errorCode === 509 || errorCode === 429) {
         throw createError('iCloud rate limit reached. Please try again later.', 503);
+      }
+
+      // Status code 330 is an iCloud-specific error (possibly region/redirect issue)
+      if (errorCode === 330) {
+        throw createError('iCloud service temporarily unavailable. Please try again later.', 503);
       }
 
       throw createError('Failed to fetch album data', 503);
