@@ -43,10 +43,40 @@ app.get('/api/health', (_req, res) => {
 app.use(notFoundHandler);
 app.use(errorHandler);
 
-app.listen(config.port, () => {
+// Handle unhandled promise rejections globally
+process.on('unhandledRejection', (reason: any) => {
+  Logger.error('🚨 Unhandled Promise Rejection', {
+    reason: reason?.message || String(reason),
+    stack: reason?.stack
+  });
+  // Don't crash - log and continue
+});
+
+// Handle uncaught exceptions
+process.on('uncaughtException', (error: Error) => {
+  Logger.error('🚨 Uncaught Exception', {
+    message: error.message,
+    stack: error.stack
+  });
+  // In production, we should exit gracefully, but for background tasks we continue
+  if (config.isDevelopment()) {
+    process.exit(1);
+  }
+});
+
+const server = app.listen(config.port, () => {
   Logger.info(`Pildiraam server started on port ${config.port}`, {
     nodeEnv: config.nodeEnv,
     port: config.port
+  });
+});
+
+// Graceful shutdown
+process.on('SIGTERM', () => {
+  Logger.info('SIGTERM received, shutting down gracefully...');
+  server.close(() => {
+    Logger.info('Server closed');
+    process.exit(0);
   });
 });
 

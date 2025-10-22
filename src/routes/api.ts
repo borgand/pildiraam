@@ -147,6 +147,10 @@ router.get('/album/:token/metadata', validateAlbumToken, asyncHandler(async (req
 router.get('/album/:token/images', validateAlbumToken, asyncHandler(async (req: Request, res: Response): Promise<void> => {
   const { token } = req.params;
 
+  // Parse pagination parameters
+  const limit = Math.min(parseInt(req.query['limit'] as string) || 20, 100); // Default 20, max 100
+  const offset = Math.max(parseInt(req.query['offset'] as string) || 0, 0); // Default 0
+
   if (!token) {
     res.status(404).json({ error: 'Not found' });
     return;
@@ -155,7 +159,8 @@ router.get('/album/:token/images', validateAlbumToken, asyncHandler(async (req: 
   const requestStartTime = Date.now();
   Logger.info('📊 Images request', {
     token: token.substring(0, 3) + '...',
-    requestTime: new Date().toISOString()
+    requestTime: new Date().toISOString(),
+    pagination: { limit, offset }
   });
 
   try {
@@ -235,10 +240,10 @@ router.get('/album/:token/images', validateAlbumToken, asyncHandler(async (req: 
       return;
     }
 
-    // We have cached images - return them all
+    // We have cached images - get all and apply randomization
     const allCachedImages = await imageCacheService.getCachedImagesWithMetadata(token);
 
-    // Apply deterministic randomization (based on image ID)
+    // Apply deterministic randomization (based on image ID) to all images
     const imagesForRandomization: AlbumImage[] = allCachedImages.map(img => ({
       id: img.id,
       url: img.originalUrl,
@@ -250,8 +255,11 @@ router.get('/album/:token/images', validateAlbumToken, asyncHandler(async (req: 
 
     const randomizedImages = icloudService.randomizeImages(imagesForRandomization);
 
+    // Apply pagination to randomized images
+    const paginatedImages = randomizedImages.slice(offset, offset + limit);
+
     // Convert to response format
-    const processedImages = randomizedImages.map(img => {
+    const processedImages = paginatedImages.map(img => {
       const cached = cacheMapping[img.id];
       if (!cached) {
         return null; // Skip if mapping missing
@@ -272,15 +280,16 @@ router.get('/album/:token/images', validateAlbumToken, asyncHandler(async (req: 
     // Check if download is still in progress
     // Download is in progress if:
     // 1. Active download running, OR
-    // 2. We have metadata showing more photos than we have cached
+    // 2. We have metadata showing more photos than we have cached (checking total randomized, not paginated)
     const activeDownload = imageDownloadService.isDownloadInProgress(token);
-    const totalExpected = cachedMetadata?.photos?.length || processedImages.length;
-    const hasAllImages = processedImages.length >= totalExpected;
+    const totalExpected = cachedMetadata?.photos?.length || randomizedImages.length;
+    const hasAllImages = randomizedImages.length >= totalExpected;
     const downloadInProgress = activeDownload || !hasAllImages;
 
-    Logger.info('⚡ Served cached images', {
+    Logger.info('⚡ Served cached images (paginated)', {
       token: token.substring(0, 3) + '...',
-      cachedCount: processedImages.length,
+      pagination: { limit, offset, returned: processedImages.length },
+      totalAvailable: randomizedImages.length,
       totalExpected,
       activeDownload,
       hasAllImages,
@@ -289,34 +298,48 @@ router.get('/album/:token/images', validateAlbumToken, asyncHandler(async (req: 
     });
 
     // If we have metadata but not all images, trigger background download
+    // BUT: Only if there are actually missing images (not just metadata mismatch)
     if (!hasAllImages && !activeDownload && cachedMetadata) {
-      Logger.info('🔄 Resuming incomplete download', {
-        token: token.substring(0, 3) + '...',
-        cached: processedImages.length,
-        total: totalExpected,
-        missing: totalExpected - processedImages.length
-      });
+      // Check how many images we actually need to download
+      const cachedImageCount = Object.keys(cacheMapping).length;
+      const metadataImageCount = cachedMetadata.photos?.length || 0;
+      const missingCount = metadataImageCount - cachedImageCount;
 
-      // Use cached metadata to resume download (has ALL photos, not just downloaded ones)
-      const albumData = cachedMetadata;
-
-      imageDownloadService.downloadAlbumImages(token, albumData)
-        .then(() => {
-          Logger.info('✅ Resumed download completed', {
-            token: token.substring(0, 3) + '...',
-            photoCount: albumData.photos.length
-          });
-        })
-        .catch(err => {
-          Logger.warn('⚠️ Resumed download failed - will retry on next poll', {
-            token: token.substring(0, 3) + '...',
-            error: err.message,
-            errorType: err.constructor?.name || 'Error',
-            resumedDownload: true,
-            willRetry: true
-          });
-          // Error is logged but not thrown - server continues running
+      if (missingCount > 0) {
+        Logger.info('🔄 Resuming incomplete download', {
+          token: token.substring(0, 3) + '...',
+          cachedImages: cachedImageCount,
+          metadataImages: metadataImageCount,
+          missing: missingCount
         });
+
+        // Use cached metadata to resume download (has ALL photos, not just downloaded ones)
+        const albumData = cachedMetadata;
+
+        imageDownloadService.downloadAlbumImages(token, albumData)
+          .then(() => {
+            Logger.info('✅ Resumed download completed', {
+              token: token.substring(0, 3) + '...',
+              photoCount: albumData.photos.length
+            });
+          })
+          .catch(err => {
+            Logger.warn('⚠️ Resumed download failed - will retry on next poll', {
+              token: token.substring(0, 3) + '...',
+              error: err.message,
+              errorType: err.constructor?.name || 'Error',
+              resumedDownload: true,
+              willRetry: true
+            });
+            // Error is logged but not thrown - server continues running
+          });
+      } else {
+        Logger.debug('✅ All images already cached, no download needed', {
+          token: token.substring(0, 3) + '...',
+          cachedImages: cachedImageCount,
+          metadataImages: metadataImageCount
+        });
+      }
     }
 
     res.json({
@@ -333,12 +356,22 @@ router.get('/album/:token/images', validateAlbumToken, asyncHandler(async (req: 
     });
 
   } catch (error: any) {
-    Logger.error('Error serving images', {
+    Logger.error('❌ Error serving images (caught and handled)', {
       token: token.substring(0, 3) + '...',
-      error: error.message
+      error: error.message,
+      errorType: error.constructor?.name || 'Error',
+      stack: error.stack?.split('\n').slice(0, 3).join('\n')
     });
 
-    res.json({
+    // Check if response was already sent
+    if (res.headersSent) {
+      Logger.error('Cannot send error response - headers already sent', {
+        token: token.substring(0, 3) + '...'
+      });
+      return;
+    }
+
+    res.status(503).json({
       images: [],
       metadata: {
         albumName: 'Error',
@@ -347,6 +380,7 @@ router.get('/album/:token/images', validateAlbumToken, asyncHandler(async (req: 
         lastSynced: new Date(),
         cached: false,
         loading: false,
+        downloadInProgress: false,
         error: error.message
       }
     });

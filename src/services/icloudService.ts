@@ -68,29 +68,45 @@ class ICloudService {
    * Fetch a single page from iCloud with the given streamCtag
    */
   private async fetchiCloudPage(baseUrl: string, streamCtag: string | null): Promise<any> {
-    const url = baseUrl + 'webstream';
-    const response = await axios.post(url, { streamCtag }, { headers: this.getiCloudHeaders() });
-    return response.data;
+    try {
+      const url = baseUrl + 'webstream';
+      const response = await axios.post(url, { streamCtag }, { headers: this.getiCloudHeaders() });
+      return response.data;
+    } catch (error: any) {
+      // Enrich error with more context
+      if (error.response) {
+        error.statusCode = error.response.status;
+      }
+      throw error;
+    }
   }
 
   /**
    * Fetch image URLs from iCloud for a batch of photo GUIDs
    */
   private async fetchImageUrls(baseUrl: string, photoGuids: string[]): Promise<Record<string, string>> {
-    const url = baseUrl + 'webasseturls';
-    const response = await axios.post(
-      url,
-      { photoGuids },
-      { headers: this.getiCloudHeaders() }
-    );
+    try {
+      const url = baseUrl + 'webasseturls';
+      const response = await axios.post(
+        url,
+        { photoGuids },
+        { headers: this.getiCloudHeaders() }
+      );
 
-    const items: Record<string, string> = {};
-    for (const itemId in response.data.items) {
-      const item = response.data.items[itemId];
-      items[itemId] = 'https://' + item.url_location + item.url_path;
+      const items: Record<string, string> = {};
+      for (const itemId in response.data.items) {
+        const item = response.data.items[itemId];
+        items[itemId] = 'https://' + item.url_location + item.url_path;
+      }
+
+      return items;
+    } catch (error: any) {
+      // Enrich error with more context
+      if (error.response) {
+        error.statusCode = error.response.status;
+      }
+      throw error;
     }
-
-    return items;
   }
 
   /**
