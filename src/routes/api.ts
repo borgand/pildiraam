@@ -5,9 +5,294 @@ import icloudService from '../services/icloudService';
 import weatherService from '../services/weatherService';
 import cacheService from '../services/cacheService';
 import imageCacheService from '../services/imageCacheService';
+import imageDownloadService from '../services/imageDownloadService';
 import Logger from '../utils/logger';
+import { AlbumImage } from '../types';
 
 const router = Router();
+
+// Helper function: Apply shuffle/randomization to images
+function applyImageRandomization(images: AlbumImage[], shuffle: boolean): AlbumImage[] {
+  if (shuffle) {
+    return icloudService.shuffleImages(images);
+  }
+  return icloudService.randomizeImages(images);
+}
+
+// Helper function: Filter, paginate, and process images for response
+function processCachedImages(
+  images: AlbumImage[],
+  cacheMapping: Record<string, { filename: string; url: string }>,
+  token: string,
+  limit?: number,
+  offset?: number
+) {
+  // Filter to only images that are in disk cache
+  const diskCachedImages = images.filter(photo => cacheMapping[photo.id]);
+
+  // Apply pagination if requested
+  const offsetNum = offset || 0;
+  let paginatedImages = diskCachedImages;
+
+  if (limit) {
+    paginatedImages = diskCachedImages.slice(offsetNum, offsetNum + limit);
+  }
+
+  // Process images to server URL format
+  const processedImages = paginatedImages.map(photo => {
+    const cached = cacheMapping[photo.id];
+    if (!cached) {
+      throw new Error(`Cache mapping missing for photo ${photo.id}`);
+    }
+    return {
+      id: photo.id,
+      url: `/api/album/${token}/image/${cached.filename}`,
+      thumbnailUrl: `/api/album/${token}/image/${cached.filename}`,
+      caption: photo.caption,
+      dateCreated: photo.dateCreated,
+      batchNotes: photo.batchNotes,
+      cached: true
+    };
+  });
+
+  return { processedImages, diskCachedImages };
+}
+
+// Helper function: Trigger background refresh if cache is stale
+async function triggerBackgroundRefreshIfNeeded(
+  token: string,
+  lastSynced: Date
+): Promise<boolean> {
+  const cacheAge = Date.now() - new Date(lastSynced).getTime();
+  const oneHourInMs = 60 * 60 * 1000;
+  const needsBackgroundRefresh = cacheAge > oneHourInMs;
+
+  if (needsBackgroundRefresh) {
+    Logger.info('🔄 Cache is stale, triggering background refresh', {
+      token: token.substring(0, 3) + '...',
+      cacheAge: `${Math.round(cacheAge / 1000 / 60)} minutes`
+    });
+
+    // Trigger non-blocking background refresh
+    (async () => {
+      try {
+        const freshData = await icloudService.getAlbumData(token, false);
+        Logger.info('✅ Background metadata refresh completed', {
+          token: token.substring(0, 3) + '...',
+          photoCount: freshData.photos.length
+        });
+
+        // Update disk cache metadata
+        await imageCacheService.cacheMetadata(token, freshData);
+
+        // Download any new images
+        await imageDownloadService.downloadAlbumImages(token, freshData);
+        Logger.info('✅ Background image sync completed', {
+          token: token.substring(0, 3) + '...'
+        });
+      } catch (err: any) {
+        Logger.warn('⚠️ Background refresh failed (non-blocking)', {
+          token: token.substring(0, 3) + '...',
+          error: err.message,
+          note: 'Using stale cache - will retry next request'
+        });
+      }
+    })();
+  }
+
+  return needsBackgroundRefresh;
+}
+
+// Handler: Fast path - serve from disk cache
+async function handleFastPathDiskCache(
+  token: string,
+  requestStartTime: number,
+  res: Response
+): Promise<boolean> {
+  const isCacheEnabled = await imageCacheService.isEnabled();
+  const hasCache = isCacheEnabled ? await imageCacheService.hasAlbumCache(token) : false;
+
+  if (!hasCache) {
+    return false;
+  }
+
+  const cachedImages = await imageCacheService.getCachedImagesWithMetadata(token);
+  const cachedMetadata = await imageCacheService.getCachedMetadata(token);
+
+  if (cachedImages.length === 0 || !cachedMetadata) {
+    return false;
+  }
+
+  Logger.info('⚡ Serving from disk cache (ultra-fast path)', {
+    token: token.substring(0, 3) + '...',
+    cachedImageCount: cachedImages.length,
+    responseDuration: `${Date.now() - requestStartTime}ms`
+  });
+
+  const processedImages = cachedImages.map(img => ({
+    id: img.id,
+    url: `/api/album/${token}/image/${img.cacheFilename}`,
+    thumbnailUrl: `/api/album/${token}/image/${img.cacheFilename}`,
+    caption: img.caption,
+    dateCreated: img.dateCreated,
+    batchNotes: img.batchNotes,
+    cached: true
+  }));
+
+  const needsBackgroundRefresh = await triggerBackgroundRefreshIfNeeded(
+    token,
+    cachedMetadata.lastSynced
+  );
+
+  res.json({
+    images: processedImages,
+    metadata: {
+      albumName: cachedMetadata.metadata.streamName,
+      totalImages: cachedMetadata.photos.length,
+      returnedImages: processedImages.length,
+      lastSynced: cachedMetadata.lastSynced,
+      cached: true,
+      servedFromDiskCache: true,
+      needsBackgroundRefresh
+    }
+  });
+
+  return true;
+}
+
+// Handler: Medium path - serve from memory cache with disk images
+async function handleMediumPathMemoryCache(
+  token: string,
+  requestStartTime: number,
+  shuffle: string | undefined,
+  limit: string | undefined,
+  offset: string | undefined,
+  res: Response
+): Promise<boolean> {
+  const cachedData = cacheService.getAlbumData(token);
+  if (!cachedData) {
+    return false;
+  }
+
+  const cacheMapping = await imageCacheService.getCacheMapping(token);
+  const hasDiskImages = Object.keys(cacheMapping).length > 0;
+
+  if (!hasDiskImages) {
+    return false;
+  }
+
+  const images = applyImageRandomization(cachedData.photos, shuffle === 'true');
+
+  const limitNum = limit ? parseInt(limit as string, 10) : undefined;
+  const offsetNum = offset ? parseInt(offset as string, 10) : 0;
+
+  const { processedImages, diskCachedImages } = processCachedImages(
+    images,
+    cacheMapping,
+    token,
+    limitNum,
+    offsetNum
+  );
+
+  res.json({
+    images: processedImages,
+    metadata: {
+      albumName: cachedData.metadata.streamName,
+      totalImages: cachedData.photos.length,
+      returnedImages: processedImages.length,
+      lastSynced: cachedData.lastSynced,
+      cached: true,
+      partialCache: diskCachedImages.length < cachedData.photos.length
+    }
+  });
+
+  const responseDuration = Date.now() - requestStartTime;
+  Logger.info('⚡ Images served from memory cache with disk-cached image URLs only', {
+    token: token.substring(0, 3) + '...',
+    imageCount: processedImages.length,
+    totalImages: cachedData.photos.length,
+    diskCachedCount: diskCachedImages.length,
+    shuffled: shuffle === 'true',
+    responseDuration: `${responseDuration}ms`,
+    performance: 'cache_hit'
+  });
+
+  return true;
+}
+
+// Handler: Slow path - fetch from iCloud and download images
+async function handleSlowPathFirstVisit(
+  token: string,
+  requestStartTime: number,
+  shuffle: string | undefined,
+  limit: string | undefined,
+  offset: string | undefined,
+  res: Response
+): Promise<void> {
+  Logger.info('⏰ No cached data, fetching from iCloud (this may be slow)', {
+    token: token.substring(0, 3) + '...',
+    warning: 'First visit - will download images'
+  });
+
+  const icloudFetchStart = Date.now();
+  const albumData = await icloudService.getAlbumData(token);
+  const icloudFetchDuration = Date.now() - icloudFetchStart;
+
+  await imageCacheService.cacheMetadata(token, albumData);
+
+  Logger.info('📥 Starting image download for first visit', {
+    token: token.substring(0, 3) + '...',
+    totalImages: albumData.photos.length,
+    albumName: albumData.metadata.streamName
+  });
+
+  const downloadStart = Date.now();
+  await imageDownloadService.downloadAlbumImages(token, albumData);
+  const downloadDuration = Date.now() - downloadStart;
+
+  const cacheMapping = await imageCacheService.getCacheMapping(token);
+  const images = applyImageRandomization(albumData.photos, shuffle === 'true');
+
+  const limitNum = limit ? parseInt(limit as string, 10) : undefined;
+  const offsetNum = offset ? parseInt(offset as string, 10) : 0;
+
+  const { processedImages, diskCachedImages: downloadedImages } = processCachedImages(
+    images,
+    cacheMapping,
+    token,
+    limitNum,
+    offsetNum
+  );
+
+  res.json({
+    images: processedImages,
+    metadata: {
+      albumName: albumData.metadata.streamName,
+      totalImages: albumData.photos.length,
+      returnedImages: processedImages.length,
+      lastSynced: albumData.lastSynced,
+      cached: true,
+      servedFromDiskCache: true,
+      firstVisit: true
+    }
+  });
+
+  const totalResponseDuration = Date.now() - requestStartTime;
+  Logger.info('🐌 First visit completed - images downloaded and cached', {
+    token: token.substring(0, 3) + '...',
+    imageCount: processedImages.length,
+    totalImages: albumData.photos.length,
+    downloadedCount: downloadedImages.length,
+    shuffled: shuffle === 'true',
+    timing: {
+      icloudFetch: `${icloudFetchDuration}ms`,
+      imageDownload: `${downloadDuration}ms`,
+      totalResponse: `${totalResponseDuration}ms`
+    },
+    performance: 'first_visit_slow_but_cached',
+    message: 'Subsequent visits will be instant (<100ms)'
+  });
+}
 
 // Quick album metadata endpoint - serves immediately with basic info
 router.get('/album/:token/metadata', validateAlbumToken, asyncHandler(async (req: Request, res: Response): Promise<void> => {
@@ -25,11 +310,34 @@ router.get('/album/:token/metadata', validateAlbumToken, asyncHandler(async (req
       requestTime: new Date().toISOString()
     });
 
-    // First check cache for quick response
+    // FAST PATH: Check disk cache first for instant response
+    const isCacheEnabled = await imageCacheService.isEnabled();
+    if (isCacheEnabled) {
+      const cachedMetadata = await imageCacheService.getCachedMetadata(token);
+      if (cachedMetadata) {
+        const responseDuration = Date.now() - metadataStartTime;
+        Logger.info('⚡ Metadata served from disk cache (ultra-fast)', {
+          token: token.substring(0, 3) + '...',
+          albumName: cachedMetadata.metadata.streamName,
+          photoCount: cachedMetadata.photos.length,
+          responseDuration: `${responseDuration}ms`
+        });
+
+        res.json({
+          metadata: cachedMetadata.metadata,
+          lastSynced: cachedMetadata.lastSynced,
+          cached: true,
+          servedFromDiskCache: true
+        });
+        return;
+      }
+    }
+
+    // MEDIUM PATH: Check memory cache for quick response
     const cachedData = cacheService.getAlbumData(token);
     if (cachedData) {
       const responseDuration = Date.now() - metadataStartTime;
-      Logger.info('⚡ Metadata served from cache', {
+      Logger.info('⚡ Metadata served from memory cache', {
         token: token.substring(0, 3) + '...',
         albumName: cachedData.metadata.streamName,
         photoCount: cachedData.photos.length,
@@ -136,164 +444,34 @@ router.get('/album/:token/images', validateAlbumToken, asyncHandler(async (req: 
       requestTime: new Date().toISOString()
     });
 
-    // FAST PATH: Check if we have cached images on disk (instant response)
-    const isCacheEnabled = await imageCacheService.isEnabled();
-    const hasCache = isCacheEnabled ? await imageCacheService.hasAlbumCache(token) : false;
-
-    if (hasCache) {
-      const cachedImages = await imageCacheService.getCachedImagesWithMetadata(token, limit ? parseInt(limit as string, 10) : undefined);
-      const cachedMetadata = await imageCacheService.getCachedMetadata(token);
-
-      if (cachedImages.length > 0 && cachedMetadata) {
-        Logger.info('⚡ Serving from disk cache (ultra-fast path)', {
-          token: token.substring(0, 3) + '...',
-          cachedImageCount: cachedImages.length,
-          responseDuration: `${Date.now() - requestStartTime}ms`
-        });
-
-        const processedImages = cachedImages.map(img => ({
-          id: img.id,
-          url: `/api/album/${token}/image/${img.cacheFilename}`,
-          thumbnailUrl: `/api/album/${token}/image/${img.cacheFilename}`,
-          caption: img.caption,
-          dateCreated: img.dateCreated,
-          batchNotes: img.batchNotes,
-          cached: true
-        }));
-
-        res.json({
-          images: processedImages,
-          metadata: {
-            albumName: cachedMetadata.metadata.streamName,
-            totalImages: cachedMetadata.photos.length,
-            returnedImages: processedImages.length,
-            lastSynced: cachedMetadata.lastSynced,
-            cached: true,
-            servedFromDiskCache: true,
-            needsBackgroundRefresh: true // Signal frontend to refresh in background
-          }
-        });
-        return;
-      }
-    }
-
-    // MEDIUM PATH: Check if we have cached data in memory
-    const cachedData = cacheService.getAlbumData(token);
-    if (cachedData) {
-      let images = cachedData.photos;
-
-      // Apply randomization/shuffling
-      if (shuffle === 'true') {
-        images = icloudService.shuffleImages(images);
-      } else {
-        images = icloudService.randomizeImages(images);
-      }
-
-      // Apply pagination if requested
-      const limitNum = limit ? parseInt(limit as string, 10) : undefined;
-      const offsetNum = offset ? parseInt(offset as string, 10) : 0;
-
-      if (limitNum) {
-        images = images.slice(offsetNum, offsetNum + limitNum);
-      }
-
-      const processedImages = images.map(photo => ({
-        id: photo.id,
-        url: icloudService.getBestImageUrl(photo),
-        thumbnailUrl: icloudService.getBestImageUrl(photo, 480),
-        caption: photo.caption,
-        dateCreated: photo.dateCreated,
-        batchNotes: photo.batchNotes
-      }));
-
-      res.json({
-        images: processedImages,
-        metadata: {
-          albumName: cachedData.metadata.streamName,
-          totalImages: cachedData.photos.length,
-          returnedImages: processedImages.length,
-          lastSynced: cachedData.lastSynced,
-          cached: true
-        }
-      });
-
-      const responseDuration = Date.now() - requestStartTime;
-      Logger.info('⚡ Images served from cache', {
-        token: token.substring(0, 3) + '...',
-        imageCount: processedImages.length,
-        totalImages: cachedData.photos.length,
-        shuffled: shuffle === 'true',
-        responseDuration: `${responseDuration}ms`,
-        performance: 'cache_hit'
-      });
+    // Try FAST PATH first - disk cache
+    const fastPathHandled = await handleFastPathDiskCache(token, requestStartTime, res);
+    if (fastPathHandled) {
       return;
     }
 
-    // If no cache, try to fetch from iCloud (this might be slow)
-    Logger.info('⏰ No cached data, fetching from iCloud (this may be slow)', {
-      token: token.substring(0, 3) + '...',
-      warning: 'This will take time for large albums'
-    });
-
-    const icloudFetchStart = Date.now();
-    const albumData = await icloudService.getAlbumData(token);
-    const icloudFetchDuration = Date.now() - icloudFetchStart;
-
-    let images = albumData.photos;
-    if (shuffle === 'true') {
-      images = icloudService.shuffleImages(images);
-    } else {
-      images = icloudService.randomizeImages(images);
+    // Try MEDIUM PATH - memory cache with disk images
+    const mediumPathHandled = await handleMediumPathMemoryCache(
+      token,
+      requestStartTime,
+      shuffle as string | undefined,
+      limit as string | undefined,
+      offset as string | undefined,
+      res
+    );
+    if (mediumPathHandled) {
+      return;
     }
 
-    // Apply pagination if requested
-    const limitNum = limit ? parseInt(limit as string, 10) : undefined;
-    const offsetNum = offset ? parseInt(offset as string, 10) : 0;
-
-    if (limitNum) {
-      images = images.slice(offsetNum, offsetNum + limitNum);
-    }
-
-    const processedImages = images.map(photo => ({
-      id: photo.id,
-      url: icloudService.getBestImageUrl(photo),
-      thumbnailUrl: icloudService.getBestImageUrl(photo, 480),
-      caption: photo.caption,
-      dateCreated: photo.dateCreated,
-      batchNotes: photo.batchNotes
-    }));
-
-    res.json({
-      images: processedImages,
-      metadata: {
-        albumName: albumData.metadata.streamName,
-        totalImages: albumData.photos.length,
-        returnedImages: processedImages.length,
-        lastSynced: albumData.lastSynced,
-        cached: false
-      }
-    });
-
-    // Cache the metadata to disk for fast future access
-    imageCacheService.cacheMetadata(token, albumData).catch((error: any) => {
-      Logger.warn('⚠️ Failed to cache metadata (non-blocking)', {
-        token: token.substring(0, 3) + '...',
-        error: error.message
-      });
-    });
-
-    const totalResponseDuration = Date.now() - requestStartTime;
-    Logger.info('🐌 Images served from iCloud (slow path)', {
-      token: token.substring(0, 3) + '...',
-      imageCount: processedImages.length,
-      totalImages: albumData.photos.length,
-      shuffled: shuffle === 'true',
-      timing: {
-        icloudFetch: `${icloudFetchDuration}ms`,
-        totalResponse: `${totalResponseDuration}ms`
-      },
-      performance: 'cache_miss_slow'
-    });
+    // SLOW PATH - first visit, download everything
+    await handleSlowPathFirstVisit(
+      token,
+      requestStartTime,
+      shuffle as string | undefined,
+      limit as string | undefined,
+      offset as string | undefined,
+      res
+    );
 
   } catch (error: any) {
     Logger.error('Error fetching images', {
@@ -539,12 +717,18 @@ router.get('/album/:token/image/:filename', validateAlbumToken, asyncHandler(asy
   }
 
   try {
-    // Generate the album-specific cache path
-    const albumCacheDir = imageCacheService.getCachePath('dummy-url', token).split('/').slice(0, -1).join('/');
-    const fullPath = `${albumCacheDir}/${filename}`;
+    // Generate the album-specific cache path using imageCacheService
+    const fs = require('fs').promises;
+    const path = require('path');
+    const config = require('../utils/config').default;
+    const crypto = require('crypto');
+
+    // Recreate the album hash and path (same logic as imageCacheService)
+    const albumHash = crypto.createHash('sha256').update(token).digest('hex').substring(0, 16);
+    const albumCacheDir = path.join(config.imageCache.directory, albumHash);
+    const fullPath = path.join(albumCacheDir, filename);
 
     // Read the cached image
-    const fs = require('fs').promises;
     let imageBuffer: Buffer;
 
     try {
@@ -553,6 +737,7 @@ router.get('/album/:token/image/:filename', validateAlbumToken, asyncHandler(asy
       Logger.warn('❌ Cached image not found', {
         token: token.substring(0, 3) + '...',
         filename,
+        fullPath,
         error: error.message
       });
       res.status(404).json({ error: 'Cached image not found' });

@@ -447,9 +447,8 @@
 
             // Only set src if not already set to avoid re-downloading
             if (imgElement && imageData && !imgElement.src) {
-                // Use proxy endpoint to bypass CSP issues
-                var proxyUrl = '/api/album/' + SlideshowApp.state.albumToken + '/image-proxy?url=' + encodeURIComponent(imageData.url);
-                imgElement.src = proxyUrl;
+                // Use URL directly - it's either a cache filename path or iCloud CDN URL
+                imgElement.src = imageData.url;
             }
         }
     }
