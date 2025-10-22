@@ -434,10 +434,15 @@ class ImageCacheService {
       const metadataPath = path.join(albumDir, 'metadata.json');
 
       await fsPromises.writeFile(metadataPath, JSON.stringify(metadata, null, 2));
-      Logger.debug('💾 Cached metadata successfully', {
+
+      // DEBUG: Confirm what we're saving to disk
+      Logger.info('💾 Cached metadata successfully', {
         albumToken: albumToken.substring(0, 3) + '...',
-        photoCount: metadata.photos?.length || 0
+        photoCount: metadata.photos?.length || 0,
+        albumName: metadata.metadata?.streamName || 'N/A',
+        metadataPath
       });
+
       return true;
     } catch (error: any) {
       Logger.error('❌ Failed to cache metadata', {

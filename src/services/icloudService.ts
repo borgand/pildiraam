@@ -1,4 +1,5 @@
-import getSharedAlbum from 'icloud-shared-album';
+import axios from 'axios';
+import chunk = require('lodash.chunk');
 import { AlbumData, AlbumImage } from '../types';
 import cacheService from './cacheService';
 import Logger from '../utils/logger';
@@ -41,31 +42,199 @@ class ICloudService {
     return await fetchPromise;
   }
 
+  /**
+   * Get base URL for iCloud shared album API
+   */
+  private getBaseUrl(token: string): string {
+    return `https://p01-sharedstreams.icloud.com/${token}/sharedstreams/`;
+  }
+
+  /**
+   * Common headers for iCloud API requests
+   */
+  private getiCloudHeaders() {
+    return {
+      'Origin': 'https://www.icloud.com',
+      'Accept-Language': 'en-US,en;q=0.8',
+      'User-Agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_12_4) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/56.0.2924.87 Safari/537.36',
+      'Content-Type': 'text/plain',
+      'Accept': '*/*',
+      'Referer': 'https://www.icloud.com/sharedalbum/',
+      'Connection': 'keep-alive',
+    };
+  }
+
+  /**
+   * Fetch a single page from iCloud with the given streamCtag
+   */
+  private async fetchiCloudPage(baseUrl: string, streamCtag: string | null): Promise<any> {
+    const url = baseUrl + 'webstream';
+    const response = await axios.post(url, { streamCtag }, { headers: this.getiCloudHeaders() });
+    return response.data;
+  }
+
+  /**
+   * Fetch image URLs from iCloud for a batch of photo GUIDs
+   */
+  private async fetchImageUrls(baseUrl: string, photoGuids: string[]): Promise<Record<string, string>> {
+    const url = baseUrl + 'webasseturls';
+    const response = await axios.post(
+      url,
+      { photoGuids },
+      { headers: this.getiCloudHeaders() }
+    );
+
+    const items: Record<string, string> = {};
+    for (const itemId in response.data.items) {
+      const item = response.data.items[itemId];
+      items[itemId] = 'https://' + item.url_location + item.url_path;
+    }
+
+    return items;
+  }
+
+  /**
+   * Fetch all photos from iCloud with pagination support.
+   * The icloud-shared-album library doesn't handle pagination, so we do it manually.
+   */
+  private async fetchAllPagesFromiCloud(token: string, tokenShort: string): Promise<any> {
+    const baseUrl = this.getBaseUrl(token);
+    let allPhotos: any[] = [];
+    let currentStreamCtag: string | null = null;
+    let metadata: any = null;
+    let pageNumber = 1;
+
+    // iCloud paginates large albums - keep fetching until we have all photos
+    while (true) {
+      Logger.info(`📄 Fetching iCloud page ${pageNumber}`, {
+        token: tokenShort,
+        currentPhotoCount: allPhotos.length,
+        streamCtag: currentStreamCtag ? currentStreamCtag.substring(0, 10) + '...' : 'null'
+      });
+
+      const pageStartTime = Date.now();
+      const pageData = await this.fetchiCloudPage(baseUrl, currentStreamCtag);
+      const pageDuration = Date.now() - pageStartTime;
+
+      // Store metadata from first page
+      if (!metadata) {
+        metadata = {
+          streamName: pageData.streamName,
+          userFirstName: pageData.userFirstName,
+          userLastName: pageData.userLastName,
+          streamCtag: pageData.streamCtag,
+          itemsReturned: pageData.itemsReturned,
+          locations: pageData.locations
+        };
+      }
+
+      const pagePhotos = pageData.photos || [];
+      allPhotos = allPhotos.concat(pagePhotos);
+
+      Logger.info(`✅ Page ${pageNumber} fetched`, {
+        token: tokenShort,
+        pagePhotos: pagePhotos.length,
+        totalSoFar: allPhotos.length,
+        pageDuration: `${pageDuration}ms`,
+        newStreamCtag: pageData.streamCtag?.substring(0, 10) + '...',
+        itemsReturned: pageData.itemsReturned
+      });
+
+      // Check if there are more pages
+      // If the streamCtag hasn't changed, we've reached the end
+      const newStreamCtag = pageData.streamCtag;
+      if (!newStreamCtag || newStreamCtag === currentStreamCtag) {
+        Logger.info(`🏁 Pagination complete - streamCtag unchanged`, {
+          token: tokenShort,
+          totalPages: pageNumber,
+          totalPhotos: allPhotos.length
+        });
+        break;
+      }
+
+      // Check if we got no photos (end of pagination)
+      if (pagePhotos.length === 0) {
+        Logger.info(`🏁 Pagination complete - empty page`, {
+          token: tokenShort,
+          totalPages: pageNumber,
+          totalPhotos: allPhotos.length
+        });
+        break;
+      }
+
+      currentStreamCtag = newStreamCtag;
+      pageNumber++;
+
+      // Safety limit to prevent infinite loops
+      if (pageNumber > 100) {
+        Logger.error('⚠️ Pagination safety limit reached (100 pages)', {
+          token: tokenShort,
+          photoCount: allPhotos.length
+        });
+        break;
+      }
+
+      // Small delay between pages to be nice to iCloud servers
+      await new Promise(resolve => setTimeout(resolve, 500));
+    }
+
+    // Now fetch URLs for all photos (in batches of 25 as iCloud library does)
+    Logger.info(`🔗 Fetching image URLs for ${allPhotos.length} photos`, {
+      token: tokenShort
+    });
+
+    const photoGuids = allPhotos.map(p => p.photoGuid);
+    const photoGuidChunks = chunk(photoGuids, 25);
+    let allUrls: Record<string, string> = {};
+
+    for (let i = 0; i < photoGuidChunks.length; i++) {
+      const chunkGuids = photoGuidChunks[i];
+      if (!chunkGuids) continue;
+
+      Logger.debug(`Fetching URLs for batch ${i + 1}/${photoGuidChunks.length}`, {
+        token: tokenShort,
+        batchSize: chunkGuids.length
+      });
+
+      const urls = await this.fetchImageUrls(baseUrl, chunkGuids);
+      allUrls = { ...allUrls, ...urls };
+
+      // Small delay between URL fetches
+      if (i < photoGuidChunks.length - 1) {
+        await new Promise(resolve => setTimeout(resolve, 200));
+      }
+    }
+
+    Logger.info(`✅ Fetched URLs for ${Object.keys(allUrls).length} photos`, {
+      token: tokenShort
+    });
+
+    return {
+      metadata,
+      photos: allPhotos,
+      urls: allUrls
+    };
+  }
+
   private async performICloudFetch(token: string, tokenShort: string, startTime: number): Promise<AlbumData> {
     try {
-      Logger.info('🚀 Starting iCloud album fetch', {
+      Logger.info('🚀 Starting iCloud album fetch (with pagination)', {
         token: tokenShort,
         startTime: new Date().toISOString()
       });
 
       const fetchStartTime = Date.now();
-      const albumData = await getSharedAlbum(token);
+
+      // Fetch ALL pages (with pagination)
+      const albumData = await this.fetchAllPagesFromiCloud(token, tokenShort);
       const fetchDuration = Date.now() - fetchStartTime;
 
-      Logger.info('📡 iCloud API response received', {
+      Logger.info('📡 iCloud API paginated fetch complete', {
         token: tokenShort,
         fetchDuration: `${fetchDuration}ms`,
         hasPhotos: !!(albumData && albumData.photos),
         photoCount: albumData?.photos?.length || 0,
-        albumMetadata: {
-          streamName: (albumData as any)?.streamName || 'Unknown',
-          userFirstName: (albumData as any)?.userFirstName || '',
-          userLastName: (albumData as any)?.userLastName || '',
-          streamCtag: (albumData as any)?.streamCtag || ''
-        },
-        // Debug: Log available fields to understand data structure
-        samplePhotoFields: albumData?.photos?.[0] ? Object.keys(albumData.photos[0]) : [],
-        albumDataFields: Object.keys(albumData || {})
+        albumMetadata: albumData?.metadata || {}
       });
 
       if (!albumData || !albumData.photos || albumData.photos.length === 0) {
@@ -89,10 +258,10 @@ class ICloudService {
 
       const processedData: AlbumData = {
         metadata: {
-          streamName: (albumData as any).streamName || 'Untitled Album',
-          userFirstName: (albumData as any).userFirstName || '',
-          userLastName: (albumData as any).userLastName || '',
-          streamCtag: (albumData as any).streamCtag || '',
+          streamName: albumData.metadata.streamName || 'Untitled Album',
+          userFirstName: albumData.metadata.userFirstName || '',
+          userLastName: albumData.metadata.userLastName || '',
+          streamCtag: albumData.metadata.streamCtag || '',
           itemsReturned: albumData.photos.length
         },
         photos: albumData.photos.map((photo: any, index: number): AlbumImage => {
@@ -106,13 +275,32 @@ class ICloudService {
             });
           }
 
+          // Raw iCloud API returns derivatives as an array, need to convert to object
+          const derivativesObj: any = {};
+          if (Array.isArray(photo.derivatives)) {
+            photo.derivatives.forEach((deriv: any) => {
+              if (deriv.height) {
+                derivativesObj[deriv.height.toString()] = {
+                  checksum: deriv.checksum || '',
+                  fileSize: deriv.fileSize || 0,
+                  width: deriv.width || 0,
+                  height: deriv.height || 0,
+                  url: deriv.url || ''
+                };
+              }
+            });
+          }
+
+          // Get the main URL from the URLs mapping
+          const mainUrl = albumData.urls?.[photo.photoGuid] || '';
+
           return {
             id: photo.photoGuid || photo.id || Math.random().toString(36),
-            url: photo.url || '',
-            derivatives: photo.derivatives || {},
+            url: mainUrl,
+            derivatives: derivativesObj,
             dateCreated: photo.dateCreated,
             caption: photo.caption,
-            batchNotes: photo.batchNotes || photo.batchComment || photo.notes || photo.comment || null
+            batchNotes: photo.batchComment || photo.notes || photo.comment || null
           };
         }),
         lastSynced: new Date()
@@ -204,20 +392,21 @@ class ICloudService {
     return shuffled;
   }
 
-  getBestImageUrl(image: AlbumImage, preferredHeight: number = 1080): string {
+  getBestImageUrl(image: AlbumImage): string {
     if (!image.derivatives || Object.keys(image.derivatives).length === 0) {
       return image.url;
     }
 
+    // Always pick the LARGEST variant for best quality
     const heights = Object.keys(image.derivatives)
       .map(h => parseInt(h, 10))
       .filter(h => !isNaN(h))
-      .sort((a, b) => Math.abs(a - preferredHeight) - Math.abs(b - preferredHeight));
+      .sort((a, b) => b - a); // Sort descending - largest first
 
     if (heights.length > 0) {
-      const bestHeight = heights[0];
-      if (bestHeight !== undefined) {
-        return image.derivatives[bestHeight.toString()]?.url || image.url;
+      const largestHeight = heights[0];
+      if (largestHeight !== undefined) {
+        return image.derivatives[largestHeight.toString()]?.url || image.url;
       }
     }
 

@@ -4,7 +4,8 @@
     var SlideshowApp = {
         config: {
             interval: 15000,
-            refreshInterval: 30 * 60 * 1000,
+            pollingInterval: 3000, // Poll every 3 seconds while downloading
+            dailyRefreshInterval: 24 * 60 * 60 * 1000, // Check for new photos every 24 hours
             fullscreen: false,
             weather: false,
             clock: false,
@@ -17,7 +18,8 @@
             isPlaying: true,
             albumToken: '',
             intervalId: null,
-            refreshIntervalId: null,
+            pollingIntervalId: null,
+            dailyRefreshIntervalId: null,
             progressIntervalId: null,
             progressStartTime: 0,
             isLoading: false,
@@ -25,7 +27,8 @@
             touchStartY: 0,
             preloadWindow: 3, // Number of images to preload around current position
             errorState: null,
-            autoRecoveryTimerId: null
+            autoRecoveryTimerId: null,
+            downloadComplete: false
         },
         elements: {},
         imageElements: [] // Store references to created img elements
@@ -273,59 +276,125 @@
         if (SlideshowApp.state.isLoading) return;
 
         SlideshowApp.state.isLoading = true;
-        var url = '/api/album/' + SlideshowApp.state.albumToken + '/images?limit=20';
+        var url = '/api/album/' + SlideshowApp.state.albumToken + '/images';
 
         makeRequest(url, function(error, data) {
             SlideshowApp.state.isLoading = false;
 
             if (error) {
                 console.error('Error loading images:', error);
-                showError('Failed to load photos. Please check your connection.', true);
+                showError('Failed to connect to server. Please check your connection.', true);
                 return;
             }
 
-            if (data && data.metadata && data.metadata.loading) {
-                // Still loading from iCloud
-                var message = 'Loading photos from iCloud... This may take a few minutes for large albums.';
-                if (data.metadata.error) {
-                    message += ' (' + data.metadata.error + ')';
-                }
-                updateLoadingMessage(message);
+            if (data && data.metadata) {
+                var previousImageCount = SlideshowApp.state.images.length;
+                var newImages = data.images || [];
+                var downloadInProgress = data.metadata.downloadInProgress;
+                var totalExpected = data.metadata.totalImages || 0;
 
-                // Use longer retry interval to reduce server load and avoid rate limiting
-                setTimeout(function() {
-                    SlideshowApp.state.isLoading = false;
-                    loadImages();
-                }, 15000);
-                return;
-            }
+                // Update image list
+                SlideshowApp.state.images = newImages;
 
-            SlideshowApp.state.images = data.images || [];
-
-            if (SlideshowApp.state.images.length === 0) {
-                if (data.metadata && data.metadata.totalImages > 0) {
-                    // Album has photos but they're still loading
-                    updateLoadingMessage('Found ' + data.metadata.totalImages + ' photos. Still loading from iCloud...');
-                    setTimeout(function() {
-                        SlideshowApp.state.isLoading = false;
-                        loadImages();
-                    }, 15000);
+                if (newImages.length === 0) {
+                    // No images yet - still downloading
+                    if (downloadInProgress) {
+                        updateLoadingMessage('Downloading photos from iCloud... (0/' + totalExpected + ')');
+                    } else {
+                        showError('No photos found in this album.');
+                        return;
+                    }
                 } else {
-                    showError('No photos found in this album.');
+                    // We have some images!
+                    var message = 'Loading photos: ' + newImages.length + '/' + totalExpected;
+                    if (downloadInProgress) {
+                        message += ' (downloading...)';
+                        updateLoadingMessage(message);
+                    } else {
+                        // Download complete
+                        SlideshowApp.state.downloadComplete = true;
+                        console.log('✅ Download complete - ' + newImages.length + ' images loaded');
+                    }
+
+                    updateAlbumInfo(data.metadata);
+
+                    // Start/update slideshow
+                    if (previousImageCount === 0) {
+                        // First batch - start slideshow
+                        hideError();
+                        hideLoading();
+                        startSlideshow();
+                    } else if (newImages.length > previousImageCount) {
+                        // New images added - update slideshow
+                        addNewImageElements(previousImageCount);
+                        updateAlbumInfo(data.metadata);
+                        console.log('Added ' + (newImages.length - previousImageCount) + ' new images');
+                    }
                 }
-                return;
-            }
 
-            updateAlbumInfo(data.metadata);
-            hideError();
-            hideLoading();
-            startSlideshow();
-
-            // If we have fewer images than total, load more in background
-            if (data.metadata && data.metadata.totalImages > SlideshowApp.state.images.length) {
-                loadMoreImages(20, SlideshowApp.state.images.length);
+                // Mark download as complete if backend says so
+                if (!downloadInProgress) {
+                    SlideshowApp.state.downloadComplete = true;
+                }
             }
         });
+    }
+
+    function startPolling() {
+        // Poll for new images every few seconds while downloading
+        if (SlideshowApp.state.pollingIntervalId) {
+            clearInterval(SlideshowApp.state.pollingIntervalId);
+        }
+
+        SlideshowApp.state.pollingIntervalId = setInterval(function() {
+            // Stop fast polling once download is complete
+            if (SlideshowApp.state.downloadComplete) {
+                console.log('✅ Download complete - stopping fast polling');
+                clearInterval(SlideshowApp.state.pollingIntervalId);
+                SlideshowApp.state.pollingIntervalId = null;
+
+                // Start daily refresh check
+                startDailyRefresh();
+                return;
+            }
+
+            // Continue polling for new images
+            loadImages();
+        }, SlideshowApp.config.pollingInterval);
+
+        console.log('Started fast polling every ' + (SlideshowApp.config.pollingInterval / 1000) + 's');
+    }
+
+    function startDailyRefresh() {
+        // Check for new photos once per day
+        if (SlideshowApp.state.dailyRefreshIntervalId) {
+            clearInterval(SlideshowApp.state.dailyRefreshIntervalId);
+        }
+
+        SlideshowApp.state.dailyRefreshIntervalId = setInterval(function() {
+            console.log('🔄 Daily refresh - checking for new photos');
+
+            // Force refresh from iCloud
+            var refreshUrl = '/api/album/' + SlideshowApp.state.albumToken + '/refresh';
+
+            makeRequest(refreshUrl, function(error, data) {
+                if (error) {
+                    console.error('Daily refresh failed:', error);
+                    return;
+                }
+
+                console.log('Daily refresh completed - reloading images');
+
+                // Reset download complete flag to resume polling
+                SlideshowApp.state.downloadComplete = false;
+
+                // Reload images
+                loadImages();
+                startPolling();
+            }, 'POST');
+        }, SlideshowApp.config.dailyRefreshInterval);
+
+        console.log('Started daily refresh check (every 24 hours)');
     }
 
     function loadMoreImages(limit, offset) {
@@ -827,11 +896,11 @@
             setTimeout(toggleFullscreen, 1000);
         }
 
-        // Disable auto-refresh during development to avoid rate limiting
-        // SlideshowApp.state.refreshIntervalId = setInterval(refreshImages, SlideshowApp.config.refreshInterval);
-
         showLoading();
-        loadAlbumMetadata();
+
+        // Start with initial load, then poll for more
+        loadImages();
+        startPolling();
     }
 
     if (document.readyState === 'loading') {
