@@ -123,12 +123,22 @@ router.get('/album/:token/metadata', validateAlbumToken, asyncHandler(async (req
         token: token.substring(0, 3) + '...'
       });
 
-      icloudService.getAlbumData(token, false).catch((error: any) => {
-        Logger.warn('Background metadata fetch failed', {
-          token: token.substring(0, 3) + '...',
-          error: error.message
+      // Start background fetch without awaiting - fire and forget with proper error handling
+      icloudService.getAlbumData(token, false)
+        .then(() => {
+          Logger.info('✅ Background metadata fetch completed', {
+            token: token.substring(0, 3) + '...'
+          });
+        })
+        .catch((error: any) => {
+          Logger.warn('⚠️ Background metadata fetch failed - will retry on next request', {
+            token: token.substring(0, 3) + '...',
+            error: error.message,
+            isOperational: error.isOperational,
+            statusCode: error.statusCode
+          });
+          // Intentionally swallow error - background operation should not crash the server
         });
-      });
     } else {
       Logger.info('🔄 Fetch already in progress, not starting duplicate', {
         token: token.substring(0, 3) + '...'
@@ -188,7 +198,7 @@ router.get('/album/:token/images', validateAlbumToken, asyncHandler(async (req: 
           token: token.substring(0, 3) + '...'
         });
 
-        // Trigger background fetch (non-blocking)
+        // Trigger background fetch (non-blocking) with proper error handling
         icloudService.getAlbumData(token)
           .then(async (albumData) => {
             Logger.info('📥 iCloud fetch returned data', {
@@ -216,10 +226,12 @@ router.get('/album/:token/images', validateAlbumToken, asyncHandler(async (req: 
               token: token.substring(0, 3) + '...',
               error: err.message,
               errorType: err.constructor?.name || 'Error',
+              isOperational: err.isOperational,
+              statusCode: err.statusCode,
               backgroundFetch: true,
               willRetry: true
             });
-            // Error is logged but not thrown - server continues running
+            // Intentionally swallow error - background operation should not crash the server
             // Frontend will poll again and trigger another fetch attempt
           });
       }
@@ -328,10 +340,12 @@ router.get('/album/:token/images', validateAlbumToken, asyncHandler(async (req: 
               token: token.substring(0, 3) + '...',
               error: err.message,
               errorType: err.constructor?.name || 'Error',
+              isOperational: err.isOperational,
+              statusCode: err.statusCode,
               resumedDownload: true,
               willRetry: true
             });
-            // Error is logged but not thrown - server continues running
+            // Intentionally swallow error - background operation should not crash the server
           });
       } else {
         Logger.debug('✅ All images already cached, no download needed', {

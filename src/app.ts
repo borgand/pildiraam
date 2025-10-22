@@ -45,11 +45,29 @@ app.use(errorHandler);
 
 // Handle unhandled promise rejections globally
 process.on('unhandledRejection', (reason: any) => {
-  Logger.error('🚨 Unhandled Promise Rejection', {
-    reason: reason?.message || String(reason),
-    stack: reason?.stack
-  });
-  // Don't crash - log and continue
+  // Only log as error if it's not an operational error (those are expected from background tasks)
+  const isOperational = reason?.isOperational === true;
+
+  const logData: any = {
+    message: reason?.message || String(reason),
+    type: reason?.constructor?.name || typeof reason,
+    isOperational
+  };
+
+  if (reason?.statusCode) {
+    logData.statusCode = reason.statusCode;
+  }
+
+  if (!isOperational) {
+    logData.stack = reason?.stack;
+  }
+
+  if (isOperational) {
+    Logger.warn('⚠️ Unhandled Promise Rejection (Background Task - Operational Error)', logData);
+  } else {
+    Logger.error('🚨 Unhandled Promise Rejection (Background Task - Unexpected Error)', logData);
+  }
+  // Don't crash - background tasks should not crash the server
 });
 
 // Handle uncaught exceptions
