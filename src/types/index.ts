@@ -11,6 +11,7 @@ export interface AlbumImage {
     };
   };
   dateCreated?: string;
+  batchDateCreated?: string;
   caption?: string;
   batchNotes?: string | null;
 }

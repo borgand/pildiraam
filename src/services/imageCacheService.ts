@@ -310,6 +310,7 @@ class ImageCacheService {
     cached: boolean;
     caption?: string;
     dateCreated?: string;
+    batchDateCreated?: string;
     batchNotes?: string | null;
   }>> {
     try {
@@ -333,6 +334,7 @@ class ImageCacheService {
             cached: true,
             caption: photo.caption,
             dateCreated: photo.dateCreated,
+            batchDateCreated: photo.batchDateCreated,
             batchNotes: photo.batchNotes
           };
         })

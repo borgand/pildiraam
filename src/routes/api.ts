@@ -264,8 +264,20 @@ router.get('/album/:token/images', validateAlbumToken, asyncHandler(async (req: 
       derivatives: {},
       caption: img.caption || '',
       dateCreated: img.dateCreated || '',
+      batchDateCreated: img.batchDateCreated || '',
       batchNotes: img.batchNotes || null
     }));
+
+    // Compute recent image IDs (added within last 30 days)
+    const thirtyDaysAgo = new Date();
+    thirtyDaysAgo.setDate(thirtyDaysAgo.getDate() - 30);
+    const recentImageIds = allCachedImages
+      .filter(img => {
+        if (!img.batchDateCreated) return false;
+        const batchDate = new Date(img.batchDateCreated);
+        return batchDate >= thirtyDaysAgo;
+      })
+      .map(img => img.id);
 
     const randomizedImages = icloudService.randomizeImages(imagesForRandomization);
 
@@ -284,6 +296,7 @@ router.get('/album/:token/images', validateAlbumToken, asyncHandler(async (req: 
         thumbnailUrl: `/api/album/${token}/image/${cached.filename}`,
         caption: img.caption,
         dateCreated: img.dateCreated,
+        batchDateCreated: img.batchDateCreated,
         batchNotes: img.batchNotes,
         cached: true
       };
@@ -367,7 +380,8 @@ router.get('/album/:token/images', validateAlbumToken, asyncHandler(async (req: 
         lastSynced: cachedMetadata?.lastSynced || new Date(),
         cached: true,
         servedFromDiskCache: true,
-        downloadInProgress
+        downloadInProgress,
+        recentImageIds
       }
     });
 

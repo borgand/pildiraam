@@ -75,14 +75,20 @@ class ICloudService {
       // Transform library data to our AlbumData format
       const albumData: AlbumData = {
         metadata: libraryData.metadata,
-        photos: libraryData.photos.map((photo: any) => ({
-          id: photo.id,
-          url: photo.url || '', // Library includes direct URLs
-          derivatives: photo.derivatives || {},
-          dateCreated: photo.dateCreated,
-          caption: photo.caption,
-          batchNotes: photo.batchComment || null
-        })),
+        photos: libraryData.photos.map((photo: any) => {
+          const image: AlbumImage = {
+            id: photo.id,
+            url: photo.url || '', // Library includes direct URLs
+            derivatives: photo.derivatives || {},
+            dateCreated: photo.dateCreated,
+            caption: photo.caption,
+            batchNotes: photo.batchComment || null
+          };
+          if (photo.batchDateCreated) {
+            image.batchDateCreated = new Date(photo.batchDateCreated).toISOString();
+          }
+          return image;
+        }),
         lastSynced: new Date()
       };
 

@@ -13,6 +13,7 @@
         },
         state: {
             images: [],
+            recentImageIds: [], // IDs of images added within last 30 days
             currentIndex: 0,
             windowStart: 0,
             isPlaying: true,
@@ -295,6 +296,12 @@
 
                 // Update image list
                 SlideshowApp.state.images = newImages;
+
+                // Update recent image IDs for promotion logic
+                if (data.metadata.recentImageIds) {
+                    SlideshowApp.state.recentImageIds = data.metadata.recentImageIds;
+                    console.log('📅 Recent images (last 30 days): ' + SlideshowApp.state.recentImageIds.length);
+                }
 
                 if (newImages.length === 0) {
                     // No images yet - still downloading
@@ -588,6 +595,42 @@
         resetProgress();
     }
 
+    // Auto-advance with recent image promotion (20% chance)
+    function nextImageWithPromotion() {
+        if (SlideshowApp.state.images.length === 0) return;
+
+        var recentIds = SlideshowApp.state.recentImageIds;
+        var shouldPromote = recentIds.length > 0 && Math.random() < 0.2;
+
+        if (shouldPromote) {
+            // Pick a random recent image
+            var randomRecentId = recentIds[Math.floor(Math.random() * recentIds.length)];
+
+            // Find the index of this image
+            var promotedIndex = -1;
+            for (var i = 0; i < SlideshowApp.state.images.length; i++) {
+                if (SlideshowApp.state.images[i].id === randomRecentId) {
+                    promotedIndex = i;
+                    break;
+                }
+            }
+
+            if (promotedIndex >= 0) {
+                console.log('🌟 Promoting recent image: ' + randomRecentId);
+                // Show the promoted image but don't update currentIndex
+                // This preserves the main sequence position
+                slideToImage(promotedIndex);
+                resetProgress();
+                return;
+            }
+        }
+
+        // Normal next image behavior
+        SlideshowApp.state.currentIndex = (SlideshowApp.state.currentIndex + 1) % SlideshowApp.state.images.length;
+        slideToImage(SlideshowApp.state.currentIndex);
+        resetProgress();
+    }
+
     function prevImage() {
         if (SlideshowApp.state.images.length === 0) return;
 
@@ -633,7 +676,8 @@
             clearInterval(SlideshowApp.state.progressIntervalId);
         }
 
-        SlideshowApp.state.intervalId = setInterval(nextImage, SlideshowApp.config.interval);
+        // Use promotion logic for auto-advance (manual nav uses nextImage/prevImage directly)
+        SlideshowApp.state.intervalId = setInterval(nextImageWithPromotion, SlideshowApp.config.interval);
         startProgress();
     }
 
