@@ -155,3 +155,4 @@ build/
 
 # Docker
 .dockerignore
+.claude/settings.local.json
