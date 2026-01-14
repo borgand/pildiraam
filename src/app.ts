@@ -1,3 +1,4 @@
+import axios from 'axios';
 import express from 'express';
 import cors from 'cors';
 import path from 'path';
@@ -8,6 +9,10 @@ import { errorHandler, notFoundHandler } from './middleware/errorHandler';
 import { basicAuth } from './services/authService';
 import albumRoutes from './routes/album';
 import apiRoutes from './routes/api';
+
+// Configure axios with a longer timeout for iCloud library operations
+// iCloud can take several minutes to fetch large albums (1500+ photos)
+axios.defaults.timeout = 5 * 60 * 1000; // 5 minutes
 
 const app = express();
 

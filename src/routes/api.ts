@@ -198,23 +198,25 @@ router.get('/album/:token/images', validateAlbumToken, asyncHandler(async (req: 
           token: token.substring(0, 3) + '...'
         });
 
-        // Trigger background fetch (non-blocking) with proper error handling
+        // Trigger background fetch (non-blocking)
         icloudService.getAlbumData(token)
           .then(async (albumData) => {
-            Logger.info('📥 iCloud fetch returned data', {
+            Logger.info('📥 iCloud fetch successful', {
               token: token.substring(0, 3) + '...',
-              photosFromiCloud: albumData.photos.length,
+              photoCount: albumData.photos.length,
               albumName: albumData.metadata.streamName
             });
 
+            // Cache metadata to disk
             await imageCacheService.cacheMetadata(token, albumData);
 
-            Logger.info('🚀 Starting image download', {
+            Logger.info('🚀 Starting image downloads', {
               token: token.substring(0, 3) + '...',
               totalToDownload: albumData.photos.length
             });
 
-            await imageDownloadService.downloadAlbumImages(token, albumData);
+            // Download images in background
+            await imageDownloadService.downloadAlbumImages(token, albumData.photos);
 
             Logger.info('✅ Background fetch and download completed', {
               token: token.substring(0, 3) + '...',

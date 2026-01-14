@@ -75,7 +75,7 @@ sequenceDiagram
 2. **Image Metadata Request**: Frontend calls `GET /api/album/:token/images`
 3. **Cache Hit**: Server finds cached data, returns instantly with `{needsBackgroundRefresh: true}`
 4. **Immediate Display**: Frontend displays slideshow instantly from cached images
-5. **Background Refresh**: If cache is stale (>1 hour), server triggers background iCloud sync
+5. **Background Refresh**: If cache last sync is >1 day, server triggers background iCloud sync for new images
 6. **Periodic Frontend Refresh**: Frontend timer checks for updates every 30 minutes
 
 ### Image Serving
@@ -91,7 +91,6 @@ sequenceDiagram
 **Main Dependencies**:
 - `express` - Web framework
 - `icloud-shared-album` - iCloud shared album scraping
-- `node-cache` - In-memory image metadata caching
 - `axios` - HTTP requests for weather API
 - `dotenv` - Environment configuration
 - `helmet` - Security headers
@@ -102,8 +101,7 @@ sequenceDiagram
 **URL Structure**: `/album/:token` where token is the iCloud album identifier
 - Example: `pildiraam.mydomain.com/album/B0z5qAGN1JIFd3y`
 - Token validation: 15-character alphanumeric format
-- Return 404 for invalid tokens (don't reveal invalidity)
-- Optional basic HTTP authentication via environment variables
+- Return 404 for tokens that don't match the expected format or that don't yielded a valid album
 
 **Security Measures**:
 - Hide Express version headers
@@ -115,20 +113,20 @@ sequenceDiagram
 ```
 GET /                               # Landing page with instructions
 GET /album/:token                   # Serve slideshow HTML interface (immediate response)
-GET /api/album/:token/metadata      # Get quick album metadata (cached or loading state)
+GET /api/album/:token/metadata      # Get quick album metadata (cached or loading state, excludes iCloud URLs and other sensitive data)
+                                    # Returns: { metadata: { streamName, userFirstName, userLastName, streamCtag, itemsReturned }, lastSynced: Date }
 GET /api/album/:token/images        # Get paginated album images (disk cache -> memory cache -> iCloud)
                                     # Returns: { images[], metadata: { servedFromDiskCache, needsBackgroundRefresh }}
 GET /api/album/:token/image/:filename  # Serve cached image by filename (ultra-fast, immutable)
 GET /api/album/:token/weather       # Get weather overlay data (optional)
 GET /api/health                     # Health check endpoint
 POST /api/album/:token/refresh      # Force manual album refresh
-GET /api/cache/stats                # Cache statistics (admin)
 ```
 
 **Image Serving Flow (Cache-First - CORS Solution):**
 1. Frontend requests `/api/album/:token/images`
 2. Backend checks disk cache first (album-specific directory)
-3. **Cache Hit**: Return image list instantly with server URLs: `/api/album/:token/image/abc123...def.jpg`
+3. **Cache Hit**: Return image list instantly with SERVER URLs: `/api/album/:token/image/abc123...def.jpg`
    - Response includes `{servedFromDiskCache: true, needsBackgroundRefresh: true/false}`
    - Frontend displays immediately (zero wait time)
    - Background refresh triggered if `lastSynced` > 1 hour old
@@ -138,7 +136,7 @@ GET /api/cache/stats                # Cache statistics (admin)
    - Server serves directly from disk cache (ultra-fast)
    - Content-addressed filenames enable 1-year browser caching
    - No CORS issues (same origin as API)
-6. **Background Sync**: Server periodically checks iCloud for new images and updates cache
+6. **Background Sync**: Server periodically (1 day) checks iCloud for new images and updates cache
 
 ### 4. Data Models (TypeScript Interfaces)
 ```
@@ -173,77 +171,45 @@ interface AlbumData {
 }
 ```
 
-### 5. Image Randomization Strategy
-**Default**: Sort by image hash/ID for deterministic randomization
-```
-const randomizeImages = (images: AlbumImage[]): AlbumImage[] => {
-    return [...images].sort((a, b) => a.id.localeCompare(b.id));
-};
-```
+### 5. Front-End image fetching and randomisation
 
-**Alternative**: True random shuffle
+Backend will serve images in the name order for deterministic pagination.
+Periodically backend will fetch new images from iCloud and update cache, resulting in new image list and different pagination set.
 
-```
-const shuffleArray = <T>(array: T[]): T[] => {
-    const shuffled = [...array];
-    for (let i = shuffled.length - 1; i > 0; i--) {
-        const j = Math.floor(Math.random() * (i + 1));
-        [shuffled[i], shuffled[j]] = [shuffled[j], shuffled[i]];
-    }
-    return shuffled;
-};
-```
+Front-end will fetch images in pages and will shufle the whole list after getting the total list.
+Since backend will periodically update the paginatoin set, front-end will need to detect that refresh is needed,
+will download again the whole image list and will shuffle it again.
+
 
 ### 6. Caching Strategy (CORS Solution via Server-Side Storage)
 
 **Problem**: Browsers cannot load images directly from iCloud CDN due to CORS restrictions.
 **Solution**: Server downloads and caches all images, serves them from same origin.
 
-**Three-Tier Caching System for Ultra-Fast Loading:**
+**Caching System for Ultra-Fast Loading:**
 
-**Tier 1: Disk Cache - Images + Metadata (Primary Storage)**
+**Disk Cache - Images + Metadata (Primary Storage)**
 - **Purpose**: Permanent storage of downloaded iCloud images
 - **Structure**: Album-specific subdirectories: `cache/images/{album_hash}/`
 - **Album Hash**: Album tokens hashed to 16-character directory names (SHA-256)
 - **Image Files**: Downloaded from iCloud, stored as SHA-256 filename hashes (64 chars + .jpg)
-- **Metadata**: `metadata.json` per album (album info, photo list, timestamps)
-- **Cache Mapping**: `cache-mapping.json` (imageId -> filename -> iCloud URL lookup)
+- **Metadata**: `metadata.json` per album (album info, photo list with iCloud URLs, timestamps)
 - **Timestamps**:
   - `lastSynced`: When iCloud data was last fetched
   - `lastAccessed`: When album was last viewed (for cleanup)
 - **Serving**: Via `/api/album/:token/image/:filename` endpoint
-- **Browser Caching**: 1 year (immutable content-addressed filenames)
-- **CORS**: No issues - same origin as API
-
-**Tier 2: Memory Cache - Metadata Only (Speed Optimization)**
-- **Purpose**: Avoid disk I/O for frequently accessed album metadata
-- **Contents**: Album metadata only (not image files)
-- **TTL**: 60 minutes default
-- **Fallback**: Always backed by disk cache
-
-**Tier 3: iCloud Fetch (Last Resort - Slow)**
-- **When**: No disk cache exists (first visit or cache cleared)
-- **Process**:
-  1. Fetch album metadata from iCloud
-  2. Download all image files from iCloud CDN
-  3. Save images to disk cache with hashed filenames
-  4. Save metadata and mapping to disk
-  5. Load metadata into memory cache
-  6. Return to frontend
-- **Duration**: Minutes (downloads all images)
 
 **Cache Priority Flow (Optimized for Instant Display):**
 ```
 1. Check Disk Cache
    ├─ Cache Hit → Serve instantly
-   │  ├─ Load metadata from disk (or memory cache)
+   │  ├─ Load metadata from disk
    │  ├─ Return image list with server URLs
-   │  ├─ Set needsBackgroundRefresh if lastSynced > 1 hour
+   │  ├─ Set needsBackgroundRefresh if lastSynced > 1 day
    │  └─ Update lastAccessed timestamp
    └─ Cache Miss → Fetch from iCloud (slow)
       ├─ Download all images from iCloud
       ├─ Save to disk cache
-      ├─ Load to memory cache
       └─ Return to frontend
 
 2. Background Refresh (if stale)
@@ -253,15 +219,6 @@ const shuffleArray = <T>(array: T[]): T[] => {
    └─ Don't block frontend display
 ```
 
-**Cache Benefits:**
-- **First Visit**: Slow (minutes) - downloads everything from iCloud
-- **All Subsequent Visits**: Instant (<100ms) - serves from disk cache
-- **Background Refresh**: Keeps cache fresh without blocking display
-- **No CORS Issues**: All images served from same origin
-- **Bandwidth Savings**: Images downloaded once, served many times
-- **Offline Capable**: Can serve cached albums without iCloud access
-
-
 #### 6.1 Cache Cleanup
 
 TODO: Add script/tool for periodic cleanup of old images from cache.
@@ -269,24 +226,43 @@ TODO: Add script/tool for periodic cleanup of old images from cache.
 - Periodic cleanup of old images from cache
 - Remove albums and images when `lastAccessed` is older than `CACHE_CLEANUP_INTERVAL_MINUTES`
 
+### 6.2 Cache Warming
+
+Create script that takes `album_token` as input and downloads all images from iCloud.
+This script will be run from CLI on first setup. Potentially run as a cron job for periodic updates so ensure that it
+will not conflict with partilly downloaded album, but will just download the missing images:
+
+- if cache has no metadata.json then fetch metadata and download all images
+- if cache has metadata.json then check if any images are missing and download them
+- if metadata.json is present and lastSynced is older than 1 day then fetch metadata and download all images
+
 ### 7. Frontend Slideshow Interface
+
+The root of the application is a landing page which presents a configuration form:
+- Album token
+- Image duration (15 seconds)
+- Weather overlay (optional)
+- Clock overlay (optional)
+
+A big call to action button prompts the user to start the slideshow.
+
 **Features**:
 - Auto-advancing slideshow (URL param-configurable interval: 15 seconds default)
 - Touch/click navigation (next/previous)
-- Fullscreen mode support
+- Fullscreen mode support (double tap, 'F' key or a button click in control panel)
 - Loading states and error handling
 - Responsive design (tablet and desktop)
 - Smooth CSS transitions between images
 - **Image loading from server cache** (no CORS issues - same origin)
-- Progressive loading: Rolling window of 20 images loaded at a time
+- Progressive loading: Rolling window of 20 images prefeched in background and back/forward navigation is possible within this list of images
+  - when more images are downloaded, the older ones are removed from the prefetched list to free up browser memory.
 - Navigation: Moving back/forth resets the slideshow timer
 - All images loaded via `/api/album/:token/image/:filename` endpoint
 
 **Frontend Controls**:
 - **Default Duration**: 15 seconds per image
 - **URL Parameters**:
-    - `?interval=30` - Custom interval in seconds (5-300 range)
-    - `?refresh=60` - Custom refresh interval in minutes (5-1440 range)
+    - `?interval=15` - Custom interval in seconds (5-300 range)
     - `?fullscreen=true` - Start in fullscreen mode
     - `?weather=true` - Show weather overlay
     - `?clock=true` - Show clock overlay
@@ -297,22 +273,9 @@ TODO: Add script/tool for periodic cleanup of old images from cache.
     - Touch/swipe gestures for mobile
 
 ### 8. Frontend Refresh Logic
-```
-// Frontend refresh implementation
-const refreshImages = async () => {
-    try {
-        const response = await fetch(`/api/album/${albumToken}/images`);
-        const newImages = await response.json();
-        updateSlideshow(newImages);
-    } catch (error) {
-        console.error('Refresh failed:', error);
-        // Continue with existing images
-    }
-};
 
-// Set up periodic refresh (default: 30 minutes)
-setInterval(refreshImages, refreshIntervalMs);
-```
+Frontend will daily check for updates to the album metadata and trigger a background refresh if necessary.
+Once the background refresh is complete, the frontend will automatically refresh the slideshow.
 
 ### 9. Environment Configuration
 ```
@@ -321,16 +284,12 @@ PORT: number                        # Server port (default: 3000)
 NODE_ENV: string                    # development | production
 
 // Optional configuration
-CACHE_TTL_MINUTES: number          # Memory cache expiration (default: 60)
 CACHE_CLEANUP_INTERVAL_MINUTES: number  # Cache cleanup interval for albums that are not accessed within this interval (default: 1440)
-IMAGE_CACHE_ENABLED: boolean       # Enable disk image caching (default: true)
 IMAGE_CACHE_DIR: string            # Cache directory path (default: ./cache/images)
-IMAGE_CACHE_MAX_SIZE_GB: number    # Max cache size in GB (default: 5)
 WEATHER_API_KEY: string            # Optional weather service key
-REQUIRE_BASIC_AUTH: boolean        # Enable HTTP basic auth
-BASIC_AUTH_USER: string            # Basic auth username
-BASIC_AUTH_PASS: string            # Basic auth password
-ALLOWED_IPS: string                # Comma-separated IP allowlist
+ALLOWED_IPS: string                # Comma-separated IP allowlist (default: no limit)
+RATE_LIMIT_WINDOW_MS: number       # Rate limit window in milliseconds (default: 5 minutes)
+RATE_LIMIT_MAX: number             # Maximum number of requests per window (default: 100)
 ```
 
 ### 10. Error Handling & Logging
@@ -354,77 +313,9 @@ Aimed at low-cost hosting on cheap cloud providers.
 - CPU: 0.25 cores minimum
 - Storage: 1GB (mainly for image cache)
 
-### 12. Development Setup
-```
-{
-    "scripts": {
-        "dev": "ts-node-dev src/app.ts",
-        "build": "tsc",
-        "start": "node dist/app.js",
-        "test": "jest",
-        "lint": "eslint src/**/*.ts"
-    }
-}
-```
 
-## Project Structure
-```
-digital-photo-frame/
-├── src/
-│   ├── app.ts                      # Express app entry point
-│   ├── types/
-│   │   └── index.ts               # TypeScript interfaces
-│   ├── routes/
-│   │   ├── album.ts               # Album routes
-│   │   ├── api.ts                 # API routes
-│   │   └── health.ts              # Health check
-│   ├── services/
-│   │   ├── icloudService.ts       # iCloud album fetching
-│   │   ├── weatherService.ts      # Weather API integration
-│   │   ├── cacheService.ts        # Caching logic
-│   │   └── authService.ts         # Authentication middleware
-│   ├── middleware/
-│   │   ├── security.ts            # Security middleware
-│   │   ├── validation.ts          # Input validation
-│   │   └── errorHandler.ts        # Error handling
-│   └── utils/
-│       ├── logger.ts              # Logging utility
-│       └── config.ts              # Configuration management
-├── public/
-│   ├── index.html                 # Slideshow interface
-│   ├── css/
-│   │   └── slideshow.css          # Slideshow styles
-│   └── js/
-│       └── slideshow.js           # Slideshow logic (ES5)
-├── Dockerfile
-├── docker-compose.yml
-├── package.json
-├── tsconfig.json
-├── .env.example
-└── README.md
-```
 
 ## DEVELOPMENT NOTES FOR CLAUDE CODE
-
-### Implementation Steps
--  [x] Initialize TypeScript Node.js project with proper tsconfig.json
--  [x] Set up Express.js with security middleware
--  [x] Implement token-based routing for /album/:token
--  [x] Integrate icloud-shared-album package to fetch album data and cache it
--  [x] Create basic slideshow HTML/CSS/JS
--  [x] Implement frontend refresh logic
--  [x] Implement frontend navigation controls
--  [x] Implement frontend fullscreen mode
--  [x] Implement frontend error handling
--  [x] Implement health check endpoint
--  [x] Implement backend logging
--  [x] Implement backend caching
--  [x] Implement authentication middleware
--  [x] Implement frontend clock overlay
--  [x] Implement frontend weather overlay
--  [x] Create beautiful landing page with instructions
--  [x] Optimize performance with progressive loading
--  [x] Implement streaming/background image loading
 
 ### Key Implementation Priorities
 1. **Cache-first architecture** - Instant display from disk cache, background refresh for updates
@@ -451,18 +342,11 @@ digital-photo-frame/
 - Loading states provide user feedback only on first visit (cache miss)
 - Background iCloud fetching triggered asynchronously when cache stale
 
-**Smart Caching Strategy:**
-- **Three-tier cache**: Disk (images + metadata) → Memory (metadata only) → iCloud (slow)
-- **Content-addressed filenames**: SHA-256 hashes enable immutable caching
-- **Browser caching**: 1-year cache headers for image files
-- **Incremental updates**: Only download new images during background refresh
-- **Cache persistence**: Albums remain available even if iCloud is down
-
 **Progressive Loading:**
 - Paginated image loading (20 images initially, more in background)
 - Slideshow starts with first batch while remaining images load
 - Automatic retry mechanisms for failed requests
-- Rolling window keeps memory usage low
+- Rolling window of loaded images with purging older images after adding new images to keep memory usage low
 
 **Frontend Optimizations:**
 - Loading progress indicators and informative messages
@@ -492,13 +376,5 @@ digital-photo-frame/
 13. **Error handling**: Service handles iCloud API failures gracefully
 14. **Randomization**: Image randomization works consistently
 15. **No CORS errors**: Browser can load all images from server cache
-
-## Nice-to-Have Features
-- Multiple album support via comma-separated tokens
-- Admin interface for cache management
-- Image preloading for smoother transitions
-- Keyboard shortcuts for manual navigation
-- Configuration UI for slideshow settings
-- Prometheus metrics endpoint for monitoring
 
 This specification provides a complete foundation for building a secure, performant, and cost-effective digital photo frame solution using modern TypeScript and Node.js practices.
