@@ -23,3 +23,7 @@ services:
     cpus: 0.25
     volumes:
       - /etc/localtime:/etc/localtime:ro
+      - pildiraam-cache:/app/cache/images
+
+volumes:
+  pildiraam-cache:

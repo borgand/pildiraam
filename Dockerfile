@@ -7,28 +7,29 @@ WORKDIR /app
 # Copy package files
 COPY package*.json ./
 
-# Install dependencies
-RUN npm ci --only=production && npm cache clean --force
+# Install ALL dependencies (including dev for TypeScript build)
+RUN npm ci && npm cache clean --force
 
 # Copy source code
 COPY src/ ./src/
 COPY public/ ./public/
 COPY tsconfig.json ./
 
-# Install TypeScript globally and build
-RUN npm install -g typescript && \
-    npm run build && \
-    npm uninstall -g typescript
+# Build TypeScript
+RUN npm run build
 
-# Remove source files after build
-RUN rm -rf src/ tsconfig.json
+# Remove dev dependencies and source files after build
+RUN npm prune --production && \
+    rm -rf src/ tsconfig.json
 
 # Create non-root user
 RUN addgroup -g 1001 -S nodejs && \
     adduser -S pildiraam -u 1001
 
-# Change ownership of app directory
-RUN chown -R pildiraam:nodejs /app
+# Create cache directory and set permissions
+RUN mkdir -p /app/cache/images && \
+    chown -R pildiraam:nodejs /app
+
 USER pildiraam
 
 # Expose port
