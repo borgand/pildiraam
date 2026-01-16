@@ -162,7 +162,9 @@ class ICloudService {
    * Randomize images deterministically
    */
   randomizeImages(images: AlbumImage[]): AlbumImage[] {
-    return [...images].sort((a, b) => a.id.localeCompare(b.id));
+    // Filter out any images with undefined/null ids (defensive check)
+    const validImages = images.filter(img => img && img.id);
+    return [...validImages].sort((a, b) => a.id.localeCompare(b.id));
   }
 }
 

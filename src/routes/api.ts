@@ -341,13 +341,11 @@ router.get('/album/:token/images', validateAlbumToken, asyncHandler(async (req: 
         });
 
         // Use cached metadata to resume download (has ALL photos, not just downloaded ones)
-        const albumData = cachedMetadata;
-
-        imageDownloadService.downloadAlbumImages(token, albumData)
+        imageDownloadService.downloadAlbumImages(token, cachedMetadata.photos)
           .then(() => {
             Logger.info('✅ Resumed download completed', {
               token: token.substring(0, 3) + '...',
-              photoCount: albumData.photos.length
+              photoCount: cachedMetadata.photos.length
             });
           })
           .catch(err => {

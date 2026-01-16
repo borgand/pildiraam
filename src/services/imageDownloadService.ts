@@ -1,6 +1,7 @@
 import axios from 'axios';
 import { AlbumImage } from '../types';
 import imageCacheService from './imageCacheService';
+import icloudService from './icloudService';
 import Logger from '../utils/logger';
 
 /**
@@ -102,12 +103,14 @@ class ImageDownloadService {
 
   private async downloadImage(albumToken: string, photo: AlbumImage): Promise<'downloaded' | 'skipped'> {
     try {
-      const imageUrl = photo.url;
+      // Use getBestImageUrl to extract URL from derivatives if direct URL is empty
+      const imageUrl = icloudService.getBestImageUrl(photo);
 
       if (!imageUrl) {
-        Logger.warn('⚠️ No URL for photo', {
+        Logger.warn('⚠️ No URL for photo (checked url and derivatives)', {
           token: albumToken.substring(0, 3) + '...',
-          photoId: photo.id
+          photoId: photo.id,
+          hasDerivatives: !!photo.derivatives && Object.keys(photo.derivatives).length > 0
         });
         return 'skipped';
       }
