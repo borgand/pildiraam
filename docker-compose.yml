@@ -1,5 +1,6 @@
 services:
   pildiraam:
+    image: borgand/pildiraam:latest
     build: .
     container_name: pildiraam-app
     ports:
