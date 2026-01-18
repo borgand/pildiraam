@@ -16,6 +16,7 @@ Pildiraam is a digital photo frame web service that displays slideshows from iCl
 - ES5 JavaScript in frontend for iOS 9 compatibility
 - Structured logging with timestamps via custom Logger utility
 - Async/await patterns with proper error handling
+- Wrap lines at 80 characters
 
 ### Architecture Patterns
 - **Cache-First**: Always serve from disk cache first, refresh in background

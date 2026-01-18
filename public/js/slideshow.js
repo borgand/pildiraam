@@ -5,7 +5,7 @@
         config: {
             interval: 15000,
             pollingInterval: 3000, // Poll every 3 seconds while downloading
-            dailyRefreshInterval: 24 * 60 * 60 * 1000, // Check for new photos every 24 hours
+            refreshInterval: 60 * 60 * 1000, // Check for new photos every hour
             fullscreen: false,
             weather: false,
             clock: false,
@@ -20,7 +20,7 @@
             albumToken: '',
             intervalId: null,
             pollingIntervalId: null,
-            dailyRefreshIntervalId: null,
+            refreshIntervalId: null,
             progressIntervalId: null,
             progressStartTime: 0,
             isLoading: false,
@@ -360,8 +360,8 @@
                 clearInterval(SlideshowApp.state.pollingIntervalId);
                 SlideshowApp.state.pollingIntervalId = null;
 
-                // Start daily refresh check
-                startDailyRefresh();
+                // Start hourly refresh check
+                startRefresh();
                 return;
             }
 
@@ -372,25 +372,25 @@
         console.log('Started fast polling every ' + (SlideshowApp.config.pollingInterval / 1000) + 's');
     }
 
-    function startDailyRefresh() {
-        // Check for new photos once per day
-        if (SlideshowApp.state.dailyRefreshIntervalId) {
-            clearInterval(SlideshowApp.state.dailyRefreshIntervalId);
+    function startRefresh() {
+        // Check for new photos periodically (hourly by default)
+        if (SlideshowApp.state.refreshIntervalId) {
+            clearInterval(SlideshowApp.state.refreshIntervalId);
         }
 
-        SlideshowApp.state.dailyRefreshIntervalId = setInterval(function() {
-            console.log('🔄 Daily refresh - checking for new photos');
+        SlideshowApp.state.refreshIntervalId = setInterval(function() {
+            console.log('🔄 Hourly refresh - checking for new photos');
 
             // Force refresh from iCloud
             var refreshUrl = '/api/album/' + SlideshowApp.state.albumToken + '/refresh';
 
             makeRequest(refreshUrl, function(error, data) {
                 if (error) {
-                    console.error('Daily refresh failed:', error);
+                    console.error('Hourly refresh failed:', error);
                     return;
                 }
 
-                console.log('Daily refresh completed - reloading images');
+                console.log('Hourly refresh completed - reloading images');
 
                 // Reset download complete flag to resume polling
                 SlideshowApp.state.downloadComplete = false;
@@ -399,9 +399,12 @@
                 loadImages();
                 startPolling();
             }, 'POST');
-        }, SlideshowApp.config.dailyRefreshInterval);
+        }, SlideshowApp.config.refreshInterval);
 
-        console.log('Started daily refresh check (every 24 hours)');
+        var intervalMinutes = Math.round(
+            SlideshowApp.config.refreshInterval / (60 * 1000)
+        );
+        console.log('Started refresh check (every ' + intervalMinutes + ' minutes)');
     }
 
     function loadMoreImages(limit, offset) {

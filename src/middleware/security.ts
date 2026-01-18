@@ -11,7 +11,10 @@ export const securityHeaders = helmet({
       styleSrc: ["'self'", "'unsafe-inline'"],
       scriptSrc: ["'self'", "'unsafe-inline'"],
       imgSrc: ["'self'", "data:", "https://*.icloud.com", "https://*.apple.com"],
-      connectSrc: ["'self'", "https://api.openweathermap.org"]
+      connectSrc: ["'self'", "https://api.openweathermap.org"],
+      // Disable upgrade-insecure-requests to allow HTTP in local/non-TLS environments
+      // TLS termination should be handled by reverse proxy in production
+      upgradeInsecureRequests: null
     }
   },
   crossOriginEmbedderPolicy: false
