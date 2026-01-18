@@ -1,6 +1,6 @@
 # Pildiraam - iCloud Shared Album Digital Photo Frame
 
-A TypeScript Node.js web service that creates a digital photo frame slideshow from iCloud shared albums. Optimized for older devices like iPad Mini 1st generation with iOS 9.
+A TypeScript Node.js web service that creates a digital photo frame slideshow from iCloud shared albums.
 
 ## Features
 
